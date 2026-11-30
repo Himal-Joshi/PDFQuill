@@ -2,10 +2,10 @@ import { useMemo, useState, useEffect, useCallback, useRef, type ChangeEvent, ty
 // axios removed
 import {
   AlertCircle,
+  Camera,
   CheckCircle,
-  ChevronUp,
-  ChevronDown,
   Copy,
+  Crop,
   Download,
   FileCode2,
   FileImage,
@@ -14,17 +14,21 @@ import {
   Hash,
   Image,
   Layers,
+  LayoutGrid,
+  Link2,
   Loader2,
   Merge,
   Minimize2,
   Maximize2,
   ChevronLeft,
   ChevronRight,
+  PenTool,
   RotateCw,
+  Scaling,
   ScanText,
   Scissors,
-  Trash2,
   Type,
+  Unlink2,
   Upload,
   ArrowLeft,
   Moon,
@@ -47,8 +51,39 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { PDFDocument } from 'pdf-lib';
-import { mergePdfs, splitPdf, compressPdf, rotatePdf, watermarkPdf, addPageNumbers, organizePdf, imagesToPdf, pdfToImages, compressImages, flattenPdf, protectPdf, unlockPdf, type ConversionResult } from './lib/pdfProcessing';
-import { removeBackground, svgToPng, convertImageFormat, type ImageRemovalPreview, type ImageRemovalResult } from './lib/imageProcessing';
+import {
+  mergePdfs,
+  splitPdf,
+  compressPdf,
+  compressPdfToTargetSize,
+  rotatePdf,
+  watermarkPdf,
+  addPageNumbers,
+  organizePdf,
+  imagesToPdf,
+  pdfToImages,
+  compressImages,
+  flattenPdf,
+  protectPdf,
+  unlockPdf,
+  type ConversionResult,
+  type TargetCompressionResult,
+} from './lib/pdfProcessing';
+import {
+  removeBackground,
+  svgToPng,
+  convertImageFormat,
+  compressImagesToTargetSize,
+  resizeImages,
+  type ImageRemovalPreview,
+  type ImageRemovalResult,
+  type ImageOutputFormat,
+} from './lib/imageProcessing';
+import {
+  computeResizeDimensions,
+  pixelsToPhysical,
+  type PhysicalUnit,
+} from './lib/imageToolsMath';
 import { ocrMakeSearchable, ocrExtractText, OCR_LANGUAGES, type OcrProgress, type OcrTextResult } from './lib/ocrProcessing';
 import html2pdf from 'html2pdf.js';
 import { pdfToMarkdown, type MarkdownResult } from './lib/pdfToMdProcessing';
@@ -56,6 +91,12 @@ import { auth, googleProvider } from './lib/firebase';
 import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
 import { isNative } from './lib/platform';
 import { PdfEditor } from './components/editor/PdfEditor';
+import { SortableFileQueue } from './components/image-tools/SortableFileQueue';
+import { TargetSizeControl, CompressionStatsBanner } from './components/image-tools/TargetSizeControl';
+import { ImageMergeWorkspace } from './components/image-tools/ImageMergeWorkspace';
+import { PassportPhotoWorkspace } from './components/image-tools/PassportPhotoWorkspace';
+import { ImageCropWorkspace } from './components/image-tools/ImageCropWorkspace';
+import { SignatureMakerWorkspace } from './components/image-tools/SignatureMakerWorkspace';
 
 import { generateThumbnails, getPageImage, type PageThumbnail } from './lib/pdfThumbnails';
 
@@ -65,7 +106,36 @@ function cn(...inputs: ClassValue[]) {
 
 // const API_BASE = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? '/PDFQuill' : '/PDFQuill');
 
-type Tool = 'edit-pdf' | 'merge' | 'split' | 'compress' | 'rotate' | 'watermark' | 'page-numbers' | 'organize' | 'convert' | 'pdf-to-image' | 'compress-image' | 'remove-bg' | 'ocr' | 'ocr-extract' | 'html-to-pdf' | 'flatten-pdf' | 'protect-pdf' | 'unlock-pdf' | 'svg-to-png' | 'pdf-to-markdown' | 'jpg-to-png' | 'png-to-jpg' | 'image-to-webp' | 'webp-to-jpg';
+type Tool =
+  | 'edit-pdf'
+  | 'merge'
+  | 'split'
+  | 'compress'
+  | 'rotate'
+  | 'watermark'
+  | 'page-numbers'
+  | 'organize'
+  | 'convert'
+  | 'pdf-to-image'
+  | 'compress-image'
+  | 'remove-bg'
+  | 'ocr'
+  | 'ocr-extract'
+  | 'html-to-pdf'
+  | 'flatten-pdf'
+  | 'protect-pdf'
+  | 'unlock-pdf'
+  | 'svg-to-png'
+  | 'pdf-to-markdown'
+  | 'jpg-to-png'
+  | 'png-to-jpg'
+  | 'image-to-webp'
+  | 'webp-to-jpg'
+  | 'image-merge'
+  | 'passport-photo'
+  | 'resize-image'
+  | 'crop-image'
+  | 'signature-maker';
 
 type ToolConfig = {
   id: Tool;
@@ -292,7 +362,171 @@ const tools: ToolConfig[] = [
     acceptsImages: true,
     multiple: true,
   },
+  {
+    id: 'image-merge',
+    label: 'Merge Images',
+    description: 'Combine multiple images side-by-side, stacked, in a grid, or as Photo + Signature with live preview.',
+    endpoint: '',
+    icon: 'view_quilt',
+    lucideIcon: LayoutGrid,
+    acceptsImages: true,
+    multiple: true,
+  },
+  {
+    id: 'passport-photo',
+    label: 'Passport Photo Maker',
+    description: 'Create official passport, visa, PAN & ID photos with AI background replacement, alignment guides & printable sheets.',
+    endpoint: '',
+    icon: 'badge',
+    lucideIcon: Camera,
+    acceptsImages: true,
+  },
+  {
+    id: 'resize-image',
+    label: 'Image Resizer & DPI',
+    description: 'Resize images by pixels, mm, cm, inches, or % with custom DPI metadata and target KB/MB size control.',
+    endpoint: '',
+    icon: 'photo_size_select_large',
+    lucideIcon: Scaling,
+    acceptsImages: true,
+    multiple: true,
+  },
+  {
+    id: 'crop-image',
+    label: 'Crop & Transform Image',
+    description: 'Interactive 8-handle image cropper with aspect presets, fine rotation, flips, and rounded or circle masks.',
+    endpoint: '',
+    icon: 'crop',
+    lucideIcon: Crop,
+    acceptsImages: true,
+  },
+  {
+    id: 'signature-maker',
+    label: 'Signature Maker',
+    description: 'Draw or clean scanned paper signatures with auto-trim, exact portal dimensions, DPI, and KB limit export.',
+    endpoint: '',
+    icon: 'draw',
+    lucideIcon: PenTool,
+    acceptsImages: true,
+  },
 ];
+
+const SKIP_PAGE_THUMBNAILS_TOOLS = new Set<Tool>([
+  'edit-pdf',
+  'merge',
+  'convert',
+  'compress-image',
+  'remove-bg',
+  'svg-to-png',
+  'jpg-to-png',
+  'png-to-jpg',
+  'image-to-webp',
+  'webp-to-jpg',
+  'image-merge',
+  'passport-photo',
+  'resize-image',
+  'crop-image',
+  'signature-maker',
+]);
+
+const STUDIO_WORKSPACE_TOOLS = new Set<Tool>([
+  'image-merge',
+  'passport-photo',
+  'crop-image',
+  'signature-maker',
+]);
+
+const CUSTOM_EXTENSION_TOOLS = new Set<Tool>([
+  'pdf-to-image',
+  'compress-image',
+  'resize-image',
+  'remove-bg',
+  'svg-to-png',
+  'jpg-to-png',
+  'png-to-jpg',
+  'image-to-webp',
+  'webp-to-jpg',
+]);
+
+const RESIZE_UNITS: ReadonlyArray<PhysicalUnit | '%'> = ['px', 'mm', 'cm', 'in', '%'];
+const RESIZE_DPI_OPTIONS: readonly number[] = [72, 96, 150, 200, 300, 600];
+const RESIZE_QUICK_PRESETS: ReadonlyArray<{
+  label: string;
+  width: number;
+  height: number;
+  hint: string;
+}> = [
+  { label: '1920 × 1080', width: 1920, height: 1080, hint: 'Full HD' },
+  { label: '1080 × 1080', width: 1080, height: 1080, hint: 'Square' },
+  { label: '300 × 80', width: 300, height: 80, hint: 'Signature' },
+  { label: '200 × 230', width: 200, height: 230, hint: 'Exam Photo' },
+];
+const RESIZE_FORMAT_OPTIONS: ReadonlyArray<{
+  value: ImageOutputFormat | 'original';
+  label: string;
+}> = [
+  { value: 'original', label: 'Original' },
+  { value: 'jpeg', label: 'JPG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'webp', label: 'WebP' },
+];
+
+type CompressionStats = Omit<TargetCompressionResult, 'url' | 'extension'> & {
+  targetKb: number | null;
+};
+
+function toExactPixels(value: number, unit: PhysicalUnit, dpi: number): number {
+  const safeDpi = Number.isFinite(dpi) && dpi > 0 ? dpi : 300;
+  switch (unit) {
+    case 'px':
+      return value;
+    case 'in':
+      return value * safeDpi;
+    case 'cm':
+      return (value / 2.54) * safeDpi;
+    case 'mm':
+      return (value / 25.4) * safeDpi;
+  }
+}
+
+function formatPhysicalValue(px: number, unit: PhysicalUnit, dpi: number): string {
+  if (unit === 'px') {
+    return String(Math.max(1, Math.round(px)));
+  }
+  return String(Number(pixelsToPhysical(px, unit, dpi).toFixed(2)));
+}
+
+function convertResizeDimension(
+  raw: string,
+  fromUnit: PhysicalUnit | '%',
+  toUnit: PhysicalUnit | '%',
+  dpi: number,
+  sourceDimPx: number | null,
+): string {
+  if (toUnit === '%') {
+    if (raw.trim() === '' || !sourceDimPx) return '100';
+    if (fromUnit === '%') return raw;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return '100';
+    const px = toExactPixels(num, fromUnit, dpi);
+    return String(Math.max(1, Math.round((px / sourceDimPx) * 100)));
+  }
+
+  if (fromUnit === '%') {
+    if (!sourceDimPx) return '';
+    const pct = Number(raw);
+    const effPct = Number.isFinite(pct) && pct > 0 ? pct : 100;
+    return formatPhysicalValue(sourceDimPx * (effPct / 100), toUnit, dpi);
+  }
+
+  if (raw.trim() === '') {
+    return sourceDimPx ? formatPhysicalValue(sourceDimPx, toUnit, dpi) : '';
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  const px = toExactPixels(num, fromUnit, dpi);
+  return formatPhysicalValue(px, toUnit, dpi);
+}
 
 type ViewType = 'main' | 'pricing' | 'solutions' | 'privacy' | 'terms' | 'login' | 'docs' | 'get-started' | 'download';
 
@@ -323,24 +557,17 @@ function App() {
   const [activeTool, setActiveTool] = useState<Tool | null>(getInitialState().tool);
   const [landingFile, setLandingFile] = useState<File | null>(null);
   const [landingDragActive, setLandingDragActive] = useState(false);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      const state = getInitialState();
-      setView(state.view);
-      setActiveTool(state.tool);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-  const [user, setUser] = useState<{ email: string; token: string } | null>(null);
+  const [user, setUser] = useState<{ email: string; token: string } | null>(() =>
+    isNative()
+      ? {
+          email: 'offline-user@pdfquill.local',
+          token: 'offline-token',
+        }
+      : null,
+  );
 
   useEffect(() => {
     if (isNative()) {
-      setUser({
-        email: 'offline-user@pdfquill.local',
-        token: 'offline-token'
-      });
       return;
     }
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -416,6 +643,23 @@ function App() {
   const [error, setError] = useState('');
   const [splitMode, setSplitMode] = useState<'all' | 'range' | 'color'>('all');
   const [compressLevel, setCompressLevel] = useState<'low' | 'medium' | 'high'>('medium');
+  const [targetSizeEnabled, setTargetSizeEnabled] = useState(false);
+  const [targetKb, setTargetKb] = useState(100);
+  const [compressImageFormat, setCompressImageFormat] = useState<'jpeg' | 'webp'>('jpeg');
+  const [compressionStats, setCompressionStats] = useState<CompressionStats | null>(null);
+  const [resizeDimsInput, setResizeDimsInput] = useState<{ width: string; height: string }>({
+    width: '',
+    height: '',
+  });
+  const [resizeUnit, setResizeUnit] = useState<PhysicalUnit | '%'>('px');
+  const [resizeDpi, setResizeDpi] = useState<number>(300);
+  const [resizeLockAspect, setResizeLockAspect] = useState<boolean>(true);
+  const [resizeFormat, setResizeFormat] = useState<ImageOutputFormat | 'original'>('original');
+  const [resizeSourceDims, setResizeSourceDims] = useState<{
+    file: File;
+    width: number;
+    height: number;
+  } | null>(null);
   const [pageRange, setPageRange] = useState('');
   const [rotation, setRotation] = useState(90);
   const [rotationMode, setRotationMode] = useState<'all' | 'specific'>('all');
@@ -451,6 +695,52 @@ function App() {
   // Thumbnail state
   const [thumbnails, setThumbnails] = useState<PageThumbnail[]>([]);
   const [loadingThumbnails, setLoadingThumbnails] = useState(false);
+
+  const mergeImageInputRef = useRef<HTMLInputElement | null>(null);
+  const resizeUnitRef = useRef<PhysicalUnit | '%'>(resizeUnit);
+  const resizeDpiRef = useRef<number>(resizeDpi);
+
+  useEffect(() => {
+    resizeUnitRef.current = resizeUnit;
+    resizeDpiRef.current = resizeDpi;
+  }, [resizeUnit, resizeDpi]);
+
+  // Revoke old blob URLs whenever superseded, cleared, or unmounted
+  useEffect(() => {
+    return () => {
+      if (downloadUrl && downloadUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(downloadUrl);
+      }
+    };
+  }, [downloadUrl]);
+
+  useEffect(() => {
+    return () => {
+      downloadUrls.forEach((dl) => {
+        if (dl.url.startsWith('blob:')) {
+          URL.revokeObjectURL(dl.url);
+        }
+      });
+    };
+  }, [downloadUrls]);
+
+  const clearProcessedOutput = useCallback(() => {
+    setDownloadUrl((prev) => (prev ? '' : prev));
+    setDownloadUrls((prev) => (prev.length > 0 ? [] : prev));
+    setCompressionStats((prev) => (prev !== null ? null : prev));
+    setError((prev) => (prev ? '' : prev));
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const state = getInitialState();
+      setView(state.view);
+      setActiveTool(state.tool);
+      clearProcessedOutput();
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [clearProcessedOutput]);
 
   // Drag and drop state for thumbnails
   const dragItem = useRef<number | null>(null);
@@ -506,6 +796,16 @@ function App() {
 
     setDownloadUrl('');
     setDownloadUrls([]);
+    setCompressionStats(null);
+    setTargetSizeEnabled(false);
+    setTargetKb(100);
+    setCompressImageFormat('jpeg');
+    setResizeDimsInput({ width: '', height: '' });
+    setResizeUnit('px');
+    setResizeDpi(300);
+    setResizeLockAspect(true);
+    setResizeFormat('original');
+    setResizeSourceDims(null);
     setError('');
     setWatermarkImage(null);
     setThumbnails([]);
@@ -566,13 +866,12 @@ function App() {
 
   // Generate thumbnails when files change (for single-file PDF tools)
   useEffect(() => {
-    if (files.length === 0 || activeTool === 'edit-pdf' || activeTool === 'convert' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') {
+    if (files.length === 0 || !activeTool || SKIP_PAGE_THUMBNAILS_TOOLS.has(activeTool)) {
       Promise.resolve().then(() => setThumbnails([]));
       return;
     }
-    // For merge, don't auto-generate thumbnails (multiple files)
-    // For single-file tools, generate thumbnails of the first file
-    if (activeTool !== 'merge' && files.length >= 1 && files[0].type === 'application/pdf') {
+    // For single-file PDF tools, generate thumbnails of the first file
+    if (files.length >= 1 && files[0].type === 'application/pdf') {
       Promise.resolve().then(() => {
         setLoadingThumbnails(true);
         generateThumbnails(files[0], 180)
@@ -585,27 +884,68 @@ function App() {
     }
   }, [files, activeTool]);
 
+  // Decode natural image dimensions for Image Resizer & DPI tool
+  useEffect(() => {
+    if (activeTool !== 'resize-image' || files.length === 0) {
+      return;
+    }
+    const targetFile = files[0];
+    let cancelled = false;
+    const objectUrl = URL.createObjectURL(targetFile);
+    const img = new window.Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      if (cancelled) return;
+      const width = Math.max(1, img.naturalWidth || img.width || 1);
+      const height = Math.max(1, img.naturalHeight || img.height || 1);
+      setResizeSourceDims({ file: targetFile, width, height });
+      setResizeDimsInput((prev) => {
+        if (prev.width !== '' || prev.height !== '') {
+          return prev;
+        }
+        const unit = resizeUnitRef.current;
+        const dpi = resizeDpiRef.current;
+        if (unit === '%') {
+          return { width: '100', height: '100' };
+        }
+        return {
+          width: formatPhysicalValue(width, unit, dpi),
+          height: formatPhysicalValue(height, unit, dpi),
+        };
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+    img.src = objectUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTool, files]);
+
   // Fetch high-res image when preview index changes
   useEffect(() => {
     if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) {
-      setHighResPreview(null);
+      Promise.resolve().then(() => setHighResPreview(null));
       return;
     }
 
     let isMounted = true;
-    setIsLoadingPreview(true);
-
-    getPageImage(files[0], thumbnails[previewIndex].pageNumber)
-      .then((dataUrl) => {
-        if (isMounted) {
-          setHighResPreview(dataUrl);
-          setIsLoadingPreview(false);
-        }
-      })
-      .catch(err => {
-        console.error('Failed to load high-res preview:', err);
-        if (isMounted) setIsLoadingPreview(false);
-      });
+    Promise.resolve().then(() => {
+      if (!isMounted) return;
+      setIsLoadingPreview(true);
+      getPageImage(files[0], thumbnails[previewIndex].pageNumber)
+        .then((dataUrl) => {
+          if (isMounted) {
+            setHighResPreview(dataUrl);
+            setIsLoadingPreview(false);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to load high-res preview:', err);
+          if (isMounted) setIsLoadingPreview(false);
+        });
+    });
 
     return () => { isMounted = false; };
   }, [previewIndex, files, thumbnails]);
@@ -620,24 +960,13 @@ function App() {
     };
   }, [processedPreviews]);
 
-  // Reorder helpers for merge
-  const moveFileUp = useCallback((index: number) => {
-    if (index === 0) return;
-    setFiles((prev) => {
-      const next = [...prev];
-      [next[index - 1], next[index]] = [next[index], next[index - 1]];
-      return next;
-    });
-  }, []);
-
-  const moveFileDown = useCallback((index: number) => {
-    setFiles((prev) => {
-      if (index >= prev.length - 1) return prev;
-      const next = [...prev];
-      [next[index], next[index + 1]] = [next[index + 1], next[index]];
-      return next;
-    });
-  }, []);
+  const handleReorderFiles = useCallback(
+    (nextFiles: File[]) => {
+      setFiles(nextFiles);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     if (!event.target.files || event.target.files.length === 0) return;
@@ -648,9 +977,7 @@ function App() {
     } else {
       setFiles([newFiles[0]]);
     }
-    setDownloadUrl('');
-    setDownloadUrls([]);
-    setError('');
+    clearProcessedOutput();
     event.target.value = '';
   };
 
@@ -669,17 +996,31 @@ function App() {
       } else {
         setFiles([newFiles[0]]);
       }
-      setDownloadUrl('');
-      setDownloadUrls([]);
-      setError('');
+      clearProcessedOutput();
     }
   };
 
   const removeFile = (index: number) => {
-    setFiles((currentFiles) => currentFiles.filter((_file, fileIndex) => fileIndex !== index));
+    setFiles((currentFiles) => {
+      const next = currentFiles.filter((_file, fileIndex) => fileIndex !== index);
+      if (next.length === 0) {
+        setResizeDimsInput({ width: '', height: '' });
+        setResizeSourceDims(null);
+      }
+      return next;
+    });
+    clearProcessedOutput();
   };
 
-  const handleNativeDownload = async (url: string, defaultName: string) => {
+  const handleClearFiles = useCallback(() => {
+    setFiles([]);
+    setThumbnails([]);
+    setResizeDimsInput({ width: '', height: '' });
+    setResizeSourceDims(null);
+    clearProcessedOutput();
+  }, [clearProcessedOutput]);
+
+  const handleNativeDownload = useCallback(async (url: string, defaultName: string) => {
     try {
       const { save } = await import('@tauri-apps/plugin-dialog');
       const { writeFile } = await import('@tauri-apps/plugin-fs');
@@ -705,19 +1046,184 @@ function App() {
       console.error('Error saving file natively:', err);
       alert('Error saving file natively: ' + err);
     }
-  };
+  }, []);
+
+  const getDailyUsageInfo = useCallback(() => {
+    const today = new Date().toISOString().split('T')[0];
+    const userLimit = isNative() ? Infinity : (user ? 10 : 2); // Anonymous limit is 2, logged-in limit is 10
+    const usageKey = `pdfquill_usage_${today}`;
+    const rawCount = parseInt(localStorage.getItem(usageKey) || '0', 10);
+    return {
+      userLimit,
+      usageKey,
+      currentUsage: Number.isFinite(rawCount) ? rawCount : 0,
+    };
+  }, [user]);
+
+  const checkDailyUsageLimit = useCallback((): boolean => {
+    const { userLimit, currentUsage } = getDailyUsageInfo();
+    if (currentUsage >= userLimit) {
+      setError(`Daily processing limit exceeded (${userLimit} max). ${!user ? 'Please sign in to increase your limit to 10.' : 'Please try again tomorrow.'}`);
+      return false;
+    }
+    setError('');
+    return true;
+  }, [getDailyUsageInfo, user]);
+
+  const recordDailyUsageSuccess = useCallback(() => {
+    const { usageKey, currentUsage } = getDailyUsageInfo();
+    localStorage.setItem(usageKey, (currentUsage + 1).toString());
+  }, [getDailyUsageInfo]);
+
+  const activeResizeSourceDims = useMemo(
+    () =>
+      activeTool === 'resize-image' && files[0] && resizeSourceDims?.file === files[0]
+        ? { width: resizeSourceDims.width, height: resizeSourceDims.height }
+        : null,
+    [activeTool, files, resizeSourceDims],
+  );
+
+  const handleResizeWidthChange = useCallback(
+    (nextWidth: string) => {
+      clearProcessedOutput();
+      if (nextWidth.trim() === '') {
+        setResizeDimsInput((prev) => ({ ...prev, width: '' }));
+        return;
+      }
+      const parsed = Number(nextWidth);
+      if (resizeLockAspect && Number.isFinite(parsed) && parsed > 0) {
+        if (resizeUnit === '%') {
+          setResizeDimsInput({ width: nextWidth, height: nextWidth });
+          return;
+        }
+        if (files.length === 1 && activeResizeSourceDims) {
+          const pxW = toExactPixels(parsed, resizeUnit, resizeDpi);
+          const pxH = Math.max(
+            1,
+            pxW * (activeResizeSourceDims.height / activeResizeSourceDims.width),
+          );
+          setResizeDimsInput({
+            width: nextWidth,
+            height: formatPhysicalValue(pxH, resizeUnit, resizeDpi),
+          });
+          return;
+        }
+        setResizeDimsInput({ width: nextWidth, height: '' });
+        return;
+      }
+      setResizeDimsInput((prev) => ({ ...prev, width: nextWidth }));
+    },
+    [clearProcessedOutput, resizeLockAspect, resizeUnit, files.length, activeResizeSourceDims, resizeDpi],
+  );
+
+  const handleResizeHeightChange = useCallback(
+    (nextHeight: string) => {
+      clearProcessedOutput();
+      if (nextHeight.trim() === '') {
+        setResizeDimsInput((prev) => ({ ...prev, height: '' }));
+        return;
+      }
+      const parsed = Number(nextHeight);
+      if (resizeLockAspect && Number.isFinite(parsed) && parsed > 0) {
+        if (resizeUnit === '%') {
+          setResizeDimsInput({ width: nextHeight, height: nextHeight });
+          return;
+        }
+        if (files.length === 1 && activeResizeSourceDims) {
+          const pxH = toExactPixels(parsed, resizeUnit, resizeDpi);
+          const pxW = Math.max(
+            1,
+            pxH * (activeResizeSourceDims.width / activeResizeSourceDims.height),
+          );
+          setResizeDimsInput({
+            width: formatPhysicalValue(pxW, resizeUnit, resizeDpi),
+            height: nextHeight,
+          });
+          return;
+        }
+        setResizeDimsInput({ width: '', height: nextHeight });
+        return;
+      }
+      setResizeDimsInput((prev) => ({ ...prev, height: nextHeight }));
+    },
+    [clearProcessedOutput, resizeLockAspect, resizeUnit, files.length, activeResizeSourceDims, resizeDpi],
+  );
+
+  const handleResizeUnitChange = useCallback(
+    (nextUnit: PhysicalUnit | '%') => {
+      if (nextUnit === resizeUnit) return;
+      clearProcessedOutput();
+      setResizeDimsInput((prev) => ({
+        width: convertResizeDimension(
+          prev.width,
+          resizeUnit,
+          nextUnit,
+          resizeDpi,
+          activeResizeSourceDims?.width ?? null,
+        ),
+        height: convertResizeDimension(
+          prev.height,
+          resizeUnit,
+          nextUnit,
+          resizeDpi,
+          activeResizeSourceDims?.height ?? null,
+        ),
+      }));
+      setResizeUnit(nextUnit);
+    },
+    [clearProcessedOutput, resizeUnit, resizeDpi, activeResizeSourceDims],
+  );
+
+  const handleToggleResizeLockAspect = useCallback(() => {
+    clearProcessedOutput();
+    const nextLocked = !resizeLockAspect;
+    setResizeLockAspect(nextLocked);
+    if (!nextLocked) return;
+
+    setResizeDimsInput((prev) => {
+      if (resizeUnit === '%') {
+        return prev.width.trim() !== '' ? { width: prev.width, height: prev.width } : prev;
+      }
+      if (files.length === 1 && activeResizeSourceDims && prev.width.trim() !== '') {
+        const parsedW = Number(prev.width);
+        if (Number.isFinite(parsedW) && parsedW > 0) {
+          const pxW = toExactPixels(parsedW, resizeUnit, resizeDpi);
+          const pxH = Math.max(
+            1,
+            pxW * (activeResizeSourceDims.height / activeResizeSourceDims.width),
+          );
+          return {
+            width: prev.width,
+            height: formatPhysicalValue(pxH, resizeUnit, resizeDpi),
+          };
+        }
+      }
+      if (files.length !== 1 && prev.width.trim() !== '' && prev.height.trim() !== '') {
+        return { width: prev.width, height: '' };
+      }
+      return prev;
+    });
+  }, [clearProcessedOutput, resizeLockAspect, resizeUnit, files.length, activeResizeSourceDims, resizeDpi]);
+
+  const handleApplyResizePreset = useCallback(
+    (width: number, height: number) => {
+      clearProcessedOutput();
+      setResizeUnit('px');
+      setResizeLockAspect(false);
+      setResizeDimsInput({ width: String(width), height: String(height) });
+    },
+    [clearProcessedOutput],
+  );
 
   const processFile = async () => {
     if (files.length === 0 && !(activeTool === 'html-to-pdf' && htmlContent.trim().length > 0)) return;
 
-    // Rate Limiting Logic
-    const today = new Date().toISOString().split('T')[0];
-    const userLimit = isNative() ? Infinity : (user ? 10 : 2); // Anonymous limit is 2, logged-in limit is 10
-    const usageKey = `pdfquill_usage_${today}`;
-    const currentUsage = parseInt(localStorage.getItem(usageKey) || '0', 10);
-
-    if (currentUsage >= userLimit) {
-      setError(`Daily processing limit exceeded (${userLimit} max). ${!user ? 'Please sign in to increase your limit to 10.' : 'Please try again tomorrow.'}`);
+    const usesTargetSize =
+      activeTool === 'compress' ||
+      activeTool === 'compress-image' ||
+      activeTool === 'resize-image';
+    if (usesTargetSize && targetSizeEnabled && (!Number.isFinite(targetKb) || targetKb < 5)) {
+      setError('Target size must be at least 5 KB.');
       return;
     }
 
@@ -726,9 +1232,14 @@ function App() {
       return;
     }
 
+    if (!checkDailyUsageLimit()) {
+      return;
+    }
+
     setLoading(true);
     setError('');
     setDownloadUrl('');
+    setCompressionStats(null);
     setOcrProgress(null);
     setOcrTextResult(null);
     setBgProgress(null);
@@ -743,7 +1254,30 @@ function App() {
       } else if (activeTool === 'split') {
         resultUrl = await splitPdf(files[0], splitMode, pageRange);
       } else if (activeTool === 'compress') {
-        resultUrl = await compressPdf(files[0], compressLevel);
+        if (targetSizeEnabled) {
+          const targetBytes = Math.round(targetKb * 1024);
+          const result = await compressPdfToTargetSize(files[0], targetBytes);
+          resultUrl = result.url;
+          setCompressionStats({
+            originalBytes: result.originalBytes,
+            outputBytes: result.outputBytes,
+            targetReached: result.targetReached,
+            targetKb,
+          });
+        } else {
+          resultUrl = await compressPdf(files[0], compressLevel);
+          try {
+            const outBlob = await fetch(resultUrl).then((r) => r.blob());
+            setCompressionStats({
+              originalBytes: files[0].size,
+              outputBytes: outBlob.size,
+              targetReached: true,
+              targetKb: null,
+            });
+          } catch {
+            // Stats display is best-effort for preset mode
+          }
+        }
       } else if (activeTool === 'rotate') {
         resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages);
       } else if (activeTool === 'watermark') {
@@ -759,9 +1293,70 @@ function App() {
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'compress-image') {
-        const result: ConversionResult = await compressImages(files, imageQuality, imageScale);
+        if (targetSizeEnabled) {
+          const targetBytes = Math.round(targetKb * 1024);
+          const result = await compressImagesToTargetSize(
+            files,
+            targetBytes,
+            compressImageFormat,
+          );
+          resultUrl = result.url;
+          setDownloadExtension(result.extension);
+          setCompressionStats({
+            originalBytes: result.originalBytes,
+            outputBytes: result.outputBytes,
+            targetReached: result.targetReached,
+            targetKb,
+          });
+        } else {
+          const result: ConversionResult = await compressImages(files, imageQuality, imageScale);
+          resultUrl = result.url;
+          setDownloadExtension(result.extension);
+          try {
+            const outBlob = await fetch(resultUrl).then((r) => r.blob());
+            const originalBytes = files.reduce((sum, f) => sum + f.size, 0);
+            setCompressionStats({
+              originalBytes,
+              outputBytes: outBlob.size,
+              targetReached: true,
+              targetKb: null,
+            });
+          } catch {
+            // Stats display is best-effort for preset mode
+          }
+        }
+      } else if (activeTool === 'resize-image') {
+        const parsedW =
+          resizeDimsInput.width.trim() === '' ? null : Number(resizeDimsInput.width);
+        const parsedH =
+          resizeDimsInput.height.trim() === '' ? null : Number(resizeDimsInput.height);
+        if (parsedW !== null && (!Number.isFinite(parsedW) || parsedW <= 0)) {
+          throw new Error('Width must be a positive number.');
+        }
+        if (parsedH !== null && (!Number.isFinite(parsedH) || parsedH <= 0)) {
+          throw new Error('Height must be a positive number.');
+        }
+        const targetBytes =
+          targetSizeEnabled && Number.isFinite(targetKb) && targetKb > 0
+            ? Math.round(targetKb * 1024)
+            : null;
+        const result = await resizeImages(files, {
+          width: parsedW,
+          height: parsedH,
+          unit: resizeUnit,
+          dpi: resizeDpi,
+          lockAspect: resizeLockAspect,
+          format: resizeFormat,
+          targetBytes,
+        });
         resultUrl = result.url;
         setDownloadExtension(result.extension);
+        setCompressionStats({
+          originalBytes: result.originalBytes,
+          outputBytes: result.outputBytes,
+          targetReached: result.targetReached,
+          targetKb: targetSizeEnabled ? targetKb : null,
+        });
       } else if (activeTool === 'svg-to-png') {
         const result = await svgToPng(files, imageScale);
         resultUrl = result.url;
@@ -827,8 +1422,7 @@ function App() {
         setDownloadUrl(resultUrl);
       }
 
-      // Increment usage on success
-      localStorage.setItem(usageKey, (currentUsage + 1).toString());
+      recordDailyUsageSuccess();
     } catch (requestError: unknown) {
       if (requestError instanceof Error) {
         setError(requestError.message);
@@ -840,17 +1434,110 @@ function App() {
     }
   };
 
+  const usesTargetSizeControl =
+    activeTool === 'compress' ||
+    activeTool === 'compress-image' ||
+    activeTool === 'resize-image';
+  const hasValidTargetSize = !usesTargetSizeControl || !targetSizeEnabled || targetKb >= 5;
+  const hasValidResizeInputs =
+    activeTool !== 'resize-image' ||
+    ((resizeDimsInput.width.trim() === '' ||
+      (Number.isFinite(Number(resizeDimsInput.width)) && Number(resizeDimsInput.width) > 0)) &&
+      (resizeDimsInput.height.trim() === '' ||
+        (Number.isFinite(Number(resizeDimsInput.height)) && Number(resizeDimsInput.height) > 0)));
   const needsPageRange = activeTool === 'organize' || (activeTool === 'split' && splitMode === 'range') || (activeTool === 'rotate' && rotationMode === 'specific');
-  const canProcess = !loading && (!needsPageRange || pageRange.trim().length > 0 || rotationPages.trim().length > 0) && (files.length > 0 || (activeTool === 'html-to-pdf' && htmlContent.trim().length > 0));
+  const canProcess =
+    !loading &&
+    hasValidTargetSize &&
+    hasValidResizeInputs &&
+    (!needsPageRange || pageRange.trim().length > 0 || rotationPages.trim().length > 0) &&
+    (files.length > 0 || (activeTool === 'html-to-pdf' && htmlContent.trim().length > 0));
+
+  const downloadFileName = `PDFQuill_${activeTool}${
+    activeTool === 'split' && splitMode === 'all'
+      ? '.zip'
+      : activeTool && CUSTOM_EXTENSION_TOOLS.has(activeTool)
+        ? `.${downloadExtension}`
+        : '.pdf'
+  }`;
+
+  const setCompressLevelWithReset = useCallback(
+    (value: 'low' | 'medium' | 'high') => {
+      setCompressLevel(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setTargetSizeEnabledWithReset = useCallback(
+    (value: boolean) => {
+      setTargetSizeEnabled(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setTargetKbWithReset = useCallback(
+    (value: number) => {
+      setTargetKb(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setCompressImageFormatWithReset = useCallback(
+    (value: 'jpeg' | 'webp') => {
+      setCompressImageFormat(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setImageQualityWithReset = useCallback(
+    (value: number) => {
+      setImageQuality(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setImageScaleWithReset = useCallback(
+    (value: number) => {
+      setImageScale(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setResizeDpiWithReset = useCallback(
+    (value: number) => {
+      setResizeDpi(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
+
+  const setResizeFormatWithReset = useCallback(
+    (value: ImageOutputFormat | 'original') => {
+      setResizeFormat(value);
+      clearProcessedOutput();
+    },
+    [clearProcessedOutput],
+  );
 
   const filteredTools = tools.filter(tool => {
     if (!landingFile) return true;
-    const isImage = landingFile.type.startsWith('image/');
-    const isPdf = landingFile.type === 'application/pdf';
-    const isHtml = landingFile.type === 'text/html';
-    const isSvg = landingFile.type === 'image/svg+xml';
+    const lowerName = landingFile.name.toLowerCase();
+    const isSvg = landingFile.type === 'image/svg+xml' || lowerName.endsWith('.svg');
+    const isImage =
+      !isSvg &&
+      (landingFile.type.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|bmp|avif|tiff?)$/i.test(lowerName));
+    const isPdf = landingFile.type === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isHtml =
+      landingFile.type === 'text/html' || lowerName.endsWith('.html') || lowerName.endsWith('.htm');
 
-    if (isImage && !isSvg) return tool.acceptsImages;
+    if (isImage) return tool.acceptsImages;
     if (isPdf) return !tool.acceptsImages || tool.id === 'pdf-to-image';
     if (isSvg) return tool.id === 'svg-to-png';
     if (isHtml) return tool.id === 'html-to-pdf';
@@ -865,6 +1552,10 @@ function App() {
     {
       title: "Convert & Compress",
       tools: filteredTools.filter(t => ['compress', 'convert', 'pdf-to-image', 'compress-image', 'html-to-pdf', 'svg-to-png', 'pdf-to-markdown', 'jpg-to-png', 'png-to-jpg', 'image-to-webp', 'webp-to-jpg'].includes(t.id))
+    },
+    {
+      title: "Image & Photo Studio",
+      tools: filteredTools.filter(t => ['image-merge', 'passport-photo', 'resize-image', 'crop-image', 'signature-maker'].includes(t.id))
     },
     {
       title: "AI & Extraction",
@@ -1138,155 +1829,161 @@ function App() {
                 </div>
               </motion.header>
 
-              <div className="flex flex-col lg:flex-row gap-8 items-start">
-                <section className="flex-1 w-full grid gap-8">
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ delay: 0.1 }}
-                    className="card p-8 group relative"
-                  >
-                    <input
-                      id="file-input"
-                      type="file"
-                      className="hidden"
-                      multiple={selectedTool.multiple}
-                      accept={
-                        activeTool === 'svg-to-png' ? '.svg' :
-                          activeTool === 'jpg-to-png' ? '.jpg,.jpeg,.webp' :
-                            activeTool === 'png-to-jpg' ? '.png,.webp' :
-                              activeTool === 'image-to-webp' ? '.jpg,.jpeg,.png' :
-                                activeTool === 'webp-to-jpg' ? '.webp' :
-                                  selectedTool.acceptsImages ? '.png,.jpg,.jpeg,.webp' :
-                                    activeTool === 'html-to-pdf' ? '.html,.htm' : '.pdf'
-                      }
-                      onChange={handleFileChange}
-                    />
-                    <label
-                      htmlFor="file-input"
-                      onDragOver={handleDragOver}
-                      onDrop={handleDrop}
-                      className={cn(
-                        'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-all duration-300',
-                        files.length > 0
-                          ? 'border-primary bg-primary/5 text-primary'
-                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-primary/50 group-hover:bg-white dark:group-hover:bg-slate-900 shadow-inner'
-                      )}
-                    >
-                      <div className={cn(
-                        "w-16 h-16 rounded-full flex items-center justify-center mb-6 transition-all duration-300",
-                        files.length > 0 ? "bg-primary text-white scale-110" : "bg-white dark:bg-slate-800 text-slate-400 group-hover:text-primary group-hover:scale-110 shadow-sm"
-                      )}>
-                        <Upload size={32} />
-                      </div>
-                      <span className="text-xl font-bold text-slate-900 dark:text-white mb-2">
-                        {files.length > 0 ? `${files.length} files selected` : `Drop your ${activeTool === 'svg-to-png' ? 'SVG files' :
-                            activeTool === 'jpg-to-png' ? 'JPG images' :
-                              activeTool === 'png-to-jpg' ? 'PNG images' :
-                                activeTool === 'image-to-webp' ? 'JPG/PNG images' :
-                                  activeTool === 'webp-to-jpg' ? 'WebP images' :
-                                    selectedTool.acceptsImages ? 'images' :
-                                      activeTool === 'html-to-pdf' ? 'HTML files' : 'PDFs'
-                          } here`}
-                      </span>
-                      <p className="text-slate-500 dark:text-slate-400 max-w-xs">
-                        {selectedTool.multiple ? 'Click to browse or drag and drop multiple files' : 'Select a single file to begin processing'}
-                      </p>
-                    </label>
-                  </motion.div>
-
-                  {files.length > 0 && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="card p-6"
-                    >
-                      <div className="mb-6 flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                          {activeTool === 'merge' ? `Merge Order (${files.length} files)` : `Queue (${files.length})`}
-                        </h3>
+              {activeTool && STUDIO_WORKSPACE_TOOLS.has(activeTool) ? (
+                <div className="space-y-6">
+                  <AnimatePresence>
+                    {error && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        role="alert"
+                        className="flex items-center justify-between gap-4 rounded-2xl border border-red-100 dark:border-red-900/30 bg-red-50 dark:bg-red-900/10 px-6 py-4 text-red-600 dark:text-red-400 shadow-sm"
+                      >
+                        <div className="flex items-center gap-4">
+                          <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
+                            <AlertCircle size={20} />
+                          </div>
+                          <p className="text-sm font-bold">{error}</p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => { setFiles([]); setThumbnails([]); }}
-                          className="text-xs font-bold text-red-500 hover:text-red-600 transition-colors"
+                          onClick={() => setError('')}
+                          aria-label="Dismiss error"
+                          className="rounded-lg p-1.5 text-red-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-900/30"
                         >
-                          REMOVE ALL
+                          <X size={16} />
                         </button>
-                      </div>
-                      <div className="grid gap-3">
-                        {files.map((file, index) => (
-                          <motion.div
-                            initial={{ opacity: 0, x: -10 }}
-                            animate={{ opacity: 1, x: 0 }}
-                            key={`${file.name}-${index}`}
-                            className="flex items-center justify-between gap-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 px-4 py-3 group/item"
-                          >
-                            <div className="flex min-w-0 items-center gap-3">
-                              {/* Order badge for merge */}
-                              {activeTool === 'merge' && (
-                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary text-sm font-black">
-                                  {index + 1}
-                                </div>
-                              )}
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white dark:bg-slate-800 text-primary shadow-sm border border-slate-100 dark:border-slate-700">
-                                {file.type.startsWith('image/') ? <FileImage size={20} /> : <FileText size={20} />}
-                              </div>
-                              <div className="min-w-0">
-                                <p className="truncate text-sm font-bold text-slate-900 dark:text-white">{file.name}</p>
-                                <p className="text-xs font-medium text-slate-500">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {/* Reorder controls for merge */}
-                              {activeTool === 'merge' && files.length > 1 && (
-                                <div className="flex flex-col">
-                                  <button
-                                    type="button"
-                                    onClick={() => moveFileUp(index)}
-                                    disabled={index === 0}
-                                    className={cn(
-                                      "rounded p-1 transition-all",
-                                      index === 0
-                                        ? "text-slate-200 dark:text-slate-700 cursor-not-allowed"
-                                        : "text-slate-400 hover:bg-primary/10 hover:text-primary"
-                                    )}
-                                    aria-label="Move up"
-                                  >
-                                    <ChevronUp size={16} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => moveFileDown(index)}
-                                    disabled={index === files.length - 1}
-                                    className={cn(
-                                      "rounded p-1 transition-all",
-                                      index === files.length - 1
-                                        ? "text-slate-200 dark:text-slate-700 cursor-not-allowed"
-                                        : "text-slate-400 hover:bg-primary/10 hover:text-primary"
-                                    )}
-                                    aria-label="Move down"
-                                  >
-                                    <ChevronDown size={16} />
-                                  </button>
-                                </div>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => removeFile(index)}
-                                className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-all"
-                                aria-label={`Remove ${file.name}`}
-                              >
-                                <Trash2 size={18} />
-                              </button>
-                            </div>
-                          </motion.div>
-                        ))}
-                      </div>
-                    </motion.div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {activeTool === 'image-merge' && (
+                    <>
+                      <input
+                        ref={mergeImageInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={handleFileChange}
+                        aria-label="Add images to merge"
+                      />
+                      <ImageMergeWorkspace
+                        files={files}
+                        onFilesChange={setFiles}
+                        onRequestUploadMore={() => mergeImageInputRef.current?.click()}
+                        onBeforeProcess={checkDailyUsageLimit}
+                        onSuccessUsage={recordDailyUsageSuccess}
+                        onNativeDownload={handleNativeDownload}
+                        isNativeApp={isNative()}
+                      />
+                    </>
                   )}
 
-                  {/* Page Thumbnails Grid */}
-                  {files.length > 0 && activeTool !== 'merge' && activeTool !== 'convert' && activeTool !== 'compress-image' && activeTool !== 'remove-bg' && activeTool !== 'svg-to-png' && activeTool !== 'jpg-to-png' && activeTool !== 'png-to-jpg' && activeTool !== 'image-to-webp' && activeTool !== 'webp-to-jpg' && (
+                  {activeTool === 'passport-photo' && (
+                    <PassportPhotoWorkspace
+                      file={files[0] ?? null}
+                      onSelectFile={(nextFile) => setFiles([nextFile])}
+                      onResetFile={() => setFiles([])}
+                      onBeforeProcess={checkDailyUsageLimit}
+                      onSuccessUsage={recordDailyUsageSuccess}
+                      onNativeDownload={handleNativeDownload}
+                      isNativeApp={isNative()}
+                    />
+                  )}
+
+                  {activeTool === 'crop-image' && (
+                    <ImageCropWorkspace
+                      file={files[0] ?? null}
+                      onSelectFile={(nextFile) => setFiles([nextFile])}
+                      onResetFile={() => setFiles([])}
+                      onBeforeProcess={checkDailyUsageLimit}
+                      onSuccessUsage={recordDailyUsageSuccess}
+                      onNativeDownload={handleNativeDownload}
+                      isNativeApp={isNative()}
+                    />
+                  )}
+
+                  {activeTool === 'signature-maker' && (
+                    <SignatureMakerWorkspace
+                      onBeforeProcess={checkDailyUsageLimit}
+                      onSuccessUsage={recordDailyUsageSuccess}
+                      onNativeDownload={handleNativeDownload}
+                      isNativeApp={isNative()}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col lg:flex-row gap-8 items-start">
+                  <section className="flex-1 w-full grid gap-8">
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ delay: 0.1 }}
+                      className="card p-8 group relative"
+                    >
+                      <input
+                        id="file-input"
+                        type="file"
+                        className="hidden"
+                        multiple={selectedTool.multiple}
+                        accept={
+                          activeTool === 'svg-to-png' ? '.svg' :
+                            activeTool === 'jpg-to-png' ? '.jpg,.jpeg,.webp' :
+                              activeTool === 'png-to-jpg' ? '.png,.webp' :
+                                activeTool === 'image-to-webp' ? '.jpg,.jpeg,.png' :
+                                  activeTool === 'webp-to-jpg' ? '.webp' :
+                                    selectedTool.acceptsImages ? 'image/*' :
+                                      activeTool === 'html-to-pdf' ? '.html,.htm' : '.pdf'
+                        }
+                        onChange={handleFileChange}
+                      />
+                      <label
+                        htmlFor="file-input"
+                        onDragOver={handleDragOver}
+                        onDrop={handleDrop}
+                        className={cn(
+                          'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-all duration-300',
+                          files.length > 0
+                            ? 'border-primary bg-primary/5 text-primary'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-primary/50 group-hover:bg-white dark:group-hover:bg-slate-900 shadow-inner'
+                        )}
+                      >
+                        <div className={cn(
+                          "w-16 h-16 rounded-full flex items-center justify-center mb-6 transition-all duration-300",
+                          files.length > 0 ? "bg-primary text-white scale-110" : "bg-white dark:bg-slate-800 text-slate-400 group-hover:text-primary group-hover:scale-110 shadow-sm"
+                        )}>
+                          <Upload size={32} />
+                        </div>
+                        <span className="text-xl font-bold text-slate-900 dark:text-white mb-2">
+                          {files.length > 0 ? `${files.length} files selected` : `Drop your ${activeTool === 'svg-to-png' ? 'SVG files' :
+                              activeTool === 'jpg-to-png' ? 'JPG images' :
+                                activeTool === 'png-to-jpg' ? 'PNG images' :
+                                  activeTool === 'image-to-webp' ? 'JPG/PNG images' :
+                                    activeTool === 'webp-to-jpg' ? 'WebP images' :
+                                      selectedTool.acceptsImages ? 'images' :
+                                        activeTool === 'html-to-pdf' ? 'HTML files' : 'PDFs'
+                            } here`}
+                        </span>
+                        <p className="text-slate-500 dark:text-slate-400 max-w-xs">
+                          {selectedTool.multiple ? 'Click to browse or drag and drop multiple files' : 'Select a single file to begin processing'}
+                        </p>
+                      </label>
+                    </motion.div>
+
+                    {files.length > 0 && (
+                      <SortableFileQueue
+                        files={files}
+                        onReorder={handleReorderFiles}
+                        onRemove={removeFile}
+                        onClear={handleClearFiles}
+                        showOrder={activeTool === 'merge' || activeTool === 'convert'}
+                      />
+                    )}
+
+                    {/* Page Thumbnails Grid */}
+                    {files.length > 0 && activeTool && !SKIP_PAGE_THUMBNAILS_TOOLS.has(activeTool) && (
                     <motion.div
                       initial={{ opacity: 0, y: 20 }}
                       animate={{ opacity: 1, y: 0 }}
@@ -1522,7 +2219,27 @@ function App() {
                       user={user}
                       setError={setError}
                       compressLevel={compressLevel}
-                      setCompressLevel={setCompressLevel}
+                      setCompressLevel={setCompressLevelWithReset}
+                      targetSizeEnabled={targetSizeEnabled}
+                      setTargetSizeEnabled={setTargetSizeEnabledWithReset}
+                      targetKb={targetKb}
+                      setTargetKb={setTargetKbWithReset}
+                      compressImageFormat={compressImageFormat}
+                      setCompressImageFormat={setCompressImageFormatWithReset}
+                      resizeWidth={resizeDimsInput.width}
+                      resizeHeight={resizeDimsInput.height}
+                      onResizeWidthChange={handleResizeWidthChange}
+                      onResizeHeightChange={handleResizeHeightChange}
+                      resizeUnit={resizeUnit}
+                      onResizeUnitChange={handleResizeUnitChange}
+                      resizeDpi={resizeDpi}
+                      setResizeDpi={setResizeDpiWithReset}
+                      resizeLockAspect={resizeLockAspect}
+                      onToggleResizeLockAspect={handleToggleResizeLockAspect}
+                      onApplyResizePreset={handleApplyResizePreset}
+                      resizeFormat={resizeFormat}
+                      setResizeFormat={setResizeFormatWithReset}
+                      resizeSourceDims={activeResizeSourceDims}
                       splitMode={splitMode}
                       setSplitMode={setSplitMode}
                       pageRange={pageRange}
@@ -1541,9 +2258,9 @@ function App() {
                       organizeAction={organizeAction}
                       setOrganizeAction={setOrganizeAction}
                       imageQuality={imageQuality}
-                      setImageQuality={setImageQuality}
+                      setImageQuality={setImageQualityWithReset}
                       imageScale={imageScale}
-                      setImageScale={setImageScale}
+                      setImageScale={setImageScaleWithReset}
                       ocrLanguage={ocrLanguage}
                       setOcrLanguage={setOcrLanguage}
                       ocrAutoRotate={ocrAutoRotate}
@@ -1646,12 +2363,11 @@ function App() {
                         </div>
                         <a
                           href={downloadUrl}
-                          download={`PDFQuill_${activeTool}${activeTool === 'split' && splitMode === 'all' ? '.zip' : (activeTool === 'pdf-to-image' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') ? `.${downloadExtension}` : '.pdf'}`}
+                          download={downloadFileName}
                           onClick={(e) => {
                             if (isNative()) {
                               e.preventDefault();
-                              const fileName = `PDFQuill_${activeTool}${activeTool === 'split' && splitMode === 'all' ? '.zip' : (activeTool === 'pdf-to-image' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') ? `.${downloadExtension}` : '.pdf'}`;
-                              handleNativeDownload(downloadUrl, fileName);
+                              handleNativeDownload(downloadUrl, downloadFileName);
                             }
                           }}
                           className="btn bg-emerald-600 text-white hover:bg-emerald-700 w-full py-3 text-base shadow-lg shadow-emerald-600/20 flex justify-center items-center mt-2"
@@ -1659,6 +2375,14 @@ function App() {
                           <Download size={18} className="mr-2" />
                           Download File
                         </a>
+                        {compressionStats && (
+                          <CompressionStatsBanner
+                            originalBytes={compressionStats.originalBytes}
+                            outputBytes={compressionStats.outputBytes}
+                            targetReached={compressionStats.targetReached}
+                            targetKb={compressionStats.targetKb}
+                          />
+                        )}
                       </motion.div>
                     )}
 
@@ -1861,6 +2585,7 @@ function App() {
                   </AnimatePresence>
                 </aside>
               </div>
+              )}
             </div>
           </div>
         )}
@@ -1917,6 +2642,26 @@ type ToolOptionsProps = {
   setError: (msg: string) => void;
   compressLevel: 'low' | 'medium' | 'high';
   setCompressLevel: (value: 'low' | 'medium' | 'high') => void;
+  targetSizeEnabled: boolean;
+  setTargetSizeEnabled: (value: boolean) => void;
+  targetKb: number;
+  setTargetKb: (value: number) => void;
+  compressImageFormat: 'jpeg' | 'webp';
+  setCompressImageFormat: (value: 'jpeg' | 'webp') => void;
+  resizeWidth: string;
+  resizeHeight: string;
+  onResizeWidthChange: (value: string) => void;
+  onResizeHeightChange: (value: string) => void;
+  resizeUnit: PhysicalUnit | '%';
+  onResizeUnitChange: (value: PhysicalUnit | '%') => void;
+  resizeDpi: number;
+  setResizeDpi: (value: number) => void;
+  resizeLockAspect: boolean;
+  onToggleResizeLockAspect: () => void;
+  onApplyResizePreset: (width: number, height: number) => void;
+  resizeFormat: ImageOutputFormat | 'original';
+  setResizeFormat: (value: ImageOutputFormat | 'original') => void;
+  resizeSourceDims: { width: number; height: number } | null;
   splitMode: 'all' | 'range' | 'color';
   setSplitMode: (value: 'all' | 'range' | 'color') => void;
   pageRange: string;
@@ -1957,6 +2702,26 @@ function ToolOptions({
   files,
   compressLevel,
   setCompressLevel,
+  targetSizeEnabled,
+  setTargetSizeEnabled,
+  targetKb,
+  setTargetKb,
+  compressImageFormat,
+  setCompressImageFormat,
+  resizeWidth,
+  resizeHeight,
+  onResizeWidthChange,
+  onResizeHeightChange,
+  resizeUnit,
+  onResizeUnitChange,
+  resizeDpi,
+  setResizeDpi,
+  resizeLockAspect,
+  onToggleResizeLockAspect,
+  onApplyResizePreset,
+  resizeFormat,
+  setResizeFormat,
+  resizeSourceDims,
   splitMode,
   setSplitMode,
   pageRange,
@@ -1999,30 +2764,45 @@ function ToolOptions({
 
     return (
       <div className="grid gap-6">
-        <Field label="Compression Level">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
-              { id: 'low', label: 'Low', reduction: '~10-20% smaller' },
-              { id: 'medium', label: 'Medium', reduction: '~30-50% smaller' },
-              { id: 'high', label: 'High', reduction: '~60-80% smaller' },
-            ].map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => setCompressLevel(option.id as 'low' | 'medium' | 'high')}
-                className={cn(
-                  'rounded-xl border-2 py-4 px-2 flex flex-col items-center justify-center transition-all duration-200 text-center',
-                  compressLevel === option.id
-                    ? 'border-primary bg-primary/5 text-primary shadow-inner'
-                    : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
-                )}
-              >
-                <span className="text-sm font-bold">{option.label}</span>
-                <span className="text-xs font-medium opacity-70 mt-1">{option.reduction}</span>
-              </button>
-            ))}
-          </div>
-        </Field>
+        <TargetSizeControl
+          enabled={targetSizeEnabled}
+          onToggleEnabled={setTargetSizeEnabled}
+          targetKb={targetKb}
+          onChangeTargetKb={setTargetKb}
+          presetLabel="Compression Level"
+        />
+
+        {!targetSizeEnabled ? (
+          <Field label="Compression Level">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {[
+                { id: 'low', label: 'Low', reduction: '~10-20% smaller' },
+                { id: 'medium', label: 'Medium', reduction: '~30-50% smaller' },
+                { id: 'high', label: 'High', reduction: '~60-80% smaller' },
+              ].map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setCompressLevel(option.id as 'low' | 'medium' | 'high')}
+                  className={cn(
+                    'rounded-xl border-2 py-4 px-2 flex flex-col items-center justify-center transition-all duration-200 text-center',
+                    compressLevel === option.id
+                      ? 'border-primary bg-primary/5 text-primary shadow-inner'
+                      : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
+                  )}
+                >
+                  <span className="text-sm font-bold">{option.label}</span>
+                  <span className="text-xs font-medium opacity-70 mt-1">{option.reduction}</span>
+                </button>
+              ))}
+            </div>
+          </Field>
+        ) : (
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Automatically optimizes PDF page scale and JPEG quality locally to meet your target size.
+          </p>
+        )}
+
         {files.length > 0 && (
           <div className="text-sm text-center font-medium text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 py-3 rounded-xl border border-slate-100 dark:border-slate-800">
             Original PDF Size: <span className="font-bold text-slate-900 dark:text-white">{sizeInMB} MB</span>
@@ -2209,36 +2989,301 @@ function ToolOptions({
   if (activeTool === 'compress-image') {
     return (
       <div className="grid gap-6">
-        <Field label={`Image Quality (${Math.round(imageQuality * 100)}%)`}>
-          <input
-            type="range"
-            min="0.1"
-            max="1"
-            step="0.05"
-            value={imageQuality}
-            onChange={(e) => setImageQuality(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>Low</span>
-            <span>High</span>
+        <TargetSizeControl
+          enabled={targetSizeEnabled}
+          onToggleEnabled={setTargetSizeEnabled}
+          targetKb={targetKb}
+          onChangeTargetKb={setTargetKb}
+          presetLabel="Quality & Scale"
+        />
+
+        {!targetSizeEnabled ? (
+          <>
+            <Field label={`Image Quality (${Math.round(imageQuality * 100)}%)`}>
+              <input
+                type="range"
+                min="0.1"
+                max="1"
+                step="0.05"
+                value={imageQuality}
+                onChange={(e) => setImageQuality(Number(e.target.value))}
+                className="w-full accent-primary"
+              />
+              <div className="flex justify-between text-xs font-medium text-slate-400">
+                <span>Low</span>
+                <span>High</span>
+              </div>
+            </Field>
+            <Field label={`Resize Scale (${Math.round(imageScale * 100)}%)`}>
+              <input
+                type="range"
+                min="0.1"
+                max="1"
+                step="0.05"
+                value={imageScale}
+                onChange={(e) => setImageScale(Number(e.target.value))}
+                className="w-full accent-primary"
+              />
+              <div className="flex justify-between text-xs font-medium text-slate-400">
+                <span>Small</span>
+                <span>Original</span>
+              </div>
+            </Field>
+          </>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <span className="block text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                Output Format
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {([
+                  { value: 'jpeg', label: 'JPG' },
+                  { value: 'webp', label: 'WebP' },
+                ] as const).map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={compressImageFormat === option.value}
+                    onClick={() => setCompressImageFormat(option.value)}
+                    className={cn(
+                      'rounded-xl border py-2 text-xs font-bold transition-all',
+                      compressImageFormat === option.value
+                        ? 'border-primary bg-primary text-white shadow-sm'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-primary/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200',
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Each image is binary-searched locally to fit under your target size. Multiple files are bundled into a ZIP.
+            </p>
           </div>
-        </Field>
-        <Field label={`Resize Scale (${Math.round(imageScale * 100)}%)`}>
-          <input
-            type="range"
-            min="0.1"
-            max="1"
-            step="0.05"
-            value={imageScale}
-            onChange={(e) => setImageScale(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>Small</span>
-            <span>Original</span>
+        )}
+      </div>
+    );
+  }
+
+  if (activeTool === 'resize-image') {
+    const parsedW = resizeWidth.trim() === '' ? null : Number(resizeWidth);
+    const parsedH = resizeHeight.trim() === '' ? null : Number(resizeHeight);
+    const estimatedDims = resizeSourceDims
+      ? computeResizeDimensions(
+          resizeSourceDims.width,
+          resizeSourceDims.height,
+          parsedW !== null && Number.isFinite(parsedW) && parsedW > 0 ? parsedW : null,
+          parsedH !== null && Number.isFinite(parsedH) && parsedH > 0 ? parsedH : null,
+          resizeUnit,
+          resizeDpi,
+          resizeLockAspect,
+        )
+      : null;
+
+    return (
+      <div className="grid gap-5">
+        {resizeSourceDims && (
+          <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">
+              {files.length > 1 ? 'First image source' : 'Original size'}
+            </span>
+            <span className="font-bold tabular-nums text-slate-900 dark:text-white">
+              {resizeSourceDims.width} × {resizeSourceDims.height} px
+            </span>
           </div>
-        </Field>
+        )}
+
+        <div className="space-y-2">
+          <span className="block text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+            Quick Presets
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {RESIZE_QUICK_PRESETS.map((preset) => {
+              const isActive =
+                resizeUnit === 'px' &&
+                Number(resizeWidth) === preset.width &&
+                Number(resizeHeight) === preset.height;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onApplyResizePreset(preset.width, preset.height)}
+                  className={cn(
+                    'flex flex-col items-start rounded-xl border px-3 py-2 text-left transition-all',
+                    isActive
+                      ? 'border-primary bg-primary/10 text-primary dark:bg-primary/15'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-primary/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200',
+                  )}
+                >
+                  <span className="text-xs font-bold tabular-nums">{preset.label} px</span>
+                  <span className="text-[11px] font-medium opacity-75">{preset.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <span className="block text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+            Unit
+          </span>
+          <div
+            role="group"
+            aria-label="Dimension unit"
+            className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800/80"
+          >
+            {RESIZE_UNITS.map((unit) => (
+              <button
+                key={unit}
+                type="button"
+                aria-pressed={resizeUnit === unit}
+                onClick={() => onResizeUnitChange(unit)}
+                className={cn(
+                  'rounded-lg py-1.5 text-xs font-bold transition-all',
+                  resizeUnit === unit
+                    ? 'bg-white text-primary shadow-sm dark:bg-slate-950 dark:text-primary'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white',
+                )}
+              >
+                {unit}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+              Dimensions ({resizeUnit})
+            </span>
+            <button
+              type="button"
+              aria-pressed={resizeLockAspect}
+              onClick={onToggleResizeLockAspect}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-all',
+                resizeLockAspect
+                  ? 'border-primary bg-primary/10 text-primary dark:bg-primary/15'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300',
+              )}
+            >
+              {resizeLockAspect ? (
+                <Link2 size={13} aria-hidden="true" />
+              ) : (
+                <Unlink2 size={13} aria-hidden="true" />
+              )}
+              <span>{resizeLockAspect ? 'Aspect Locked' : 'Free Aspect'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Width ({resizeUnit})
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={resizeUnit === 'px' ? 1 : 0.01}
+                step={resizeUnit === 'px' || resizeUnit === '%' ? '1' : '0.1'}
+                value={resizeWidth}
+                onChange={(e) => onResizeWidthChange(e.target.value)}
+                placeholder={resizeLockAspect && resizeHeight ? 'Auto' : 'Original'}
+                className="input-control font-semibold tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Height ({resizeUnit})
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={resizeUnit === 'px' ? 1 : 0.01}
+                step={resizeUnit === 'px' || resizeUnit === '%' ? '1' : '0.1'}
+                value={resizeHeight}
+                onChange={(e) => onResizeHeightChange(e.target.value)}
+                placeholder={resizeLockAspect && resizeWidth ? 'Auto' : 'Original'}
+                className="input-control font-semibold tabular-nums"
+              />
+            </label>
+          </div>
+
+          {estimatedDims && (
+            <p className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+              Output pixels{files.length > 1 ? ' (first image)' : ''}:{' '}
+              <span className="text-slate-800 dark:text-slate-200">
+                {estimatedDims.width} × {estimatedDims.height} px
+              </span>{' '}
+              · {resizeDpi} DPI
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <span className="block text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+            DPI Metadata
+          </span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {RESIZE_DPI_OPTIONS.map((candidate) => (
+              <button
+                key={candidate}
+                type="button"
+                aria-pressed={resizeDpi === candidate}
+                onClick={() => setResizeDpi(candidate)}
+                className={cn(
+                  'rounded-xl border py-2 text-xs font-bold tabular-nums transition-all',
+                  resizeDpi === candidate
+                    ? 'border-primary bg-primary text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-primary/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200',
+                )}
+              >
+                {candidate} DPI
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <span className="block text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">
+            Output Format
+          </span>
+          <div className="grid grid-cols-4 gap-1.5">
+            {RESIZE_FORMAT_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={resizeFormat === option.value}
+                onClick={() => setResizeFormat(option.value)}
+                className={cn(
+                  'rounded-xl border py-2 text-xs font-bold transition-all',
+                  resizeFormat === option.value
+                    ? 'border-primary bg-primary text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-primary/40 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200',
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <TargetSizeControl
+            enabled={targetSizeEnabled}
+            onToggleEnabled={setTargetSizeEnabled}
+            targetKb={targetKb}
+            onChangeTargetKb={setTargetKb}
+            presetLabel="Exact Dimensions"
+          />
+          {targetSizeEnabled && resizeFormat === 'png' && (
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Tip: Choose JPG or WebP to hit small KB targets without shrinking pixel dimensions.
+            </p>
+          )}
+        </div>
       </div>
     );
   }
@@ -2606,7 +3651,18 @@ function SolutionsView() {
 }
 
 function DownloadView() {
-  const [detectedOs, setDetectedOs] = useState<'windows' | 'mac' | 'linux'>('windows');
+  const [detectedOs] = useState<'windows' | 'mac' | 'linux'>(() => {
+    if (typeof navigator !== 'undefined') {
+      const ua = navigator.userAgent.toLowerCase();
+      if (ua.includes('mac') || ua.includes('darwin')) {
+        return 'mac';
+      }
+      if (ua.includes('linux')) {
+        return 'linux';
+      }
+    }
+    return 'windows';
+  });
 
   const handleDirectDownload = (url: string) => {
     // Initiate direct download via hidden iframe without navigating the page or redirecting
@@ -2622,19 +3678,6 @@ function DownloadView() {
       }
     }, 15000);
   };
-
-  useEffect(() => {
-    if (typeof navigator !== 'undefined') {
-      const ua = navigator.userAgent.toLowerCase();
-      if (ua.includes('mac') || ua.includes('darwin')) {
-        setDetectedOs('mac');
-      } else if (ua.includes('linux')) {
-        setDetectedOs('linux');
-      } else {
-        setDetectedOs('windows');
-      }
-    }
-  }, []);
 
   const platforms = [
     {
