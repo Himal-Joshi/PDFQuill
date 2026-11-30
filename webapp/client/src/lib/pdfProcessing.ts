@@ -1,10 +1,20 @@
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
-import * as pdfjsLib from 'pdfjs-dist';
+import type * as PdfjsTypes from 'pdfjs-dist';
 import { createBrowserQpdfRunner } from 'qpdf-run';
 
-// Ensure worker is configured for pdfjs-dist
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+let pdfjsPromise: Promise<typeof PdfjsTypes> | null = null;
+
+async function getPdfJs(): Promise<typeof PdfjsTypes> {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import('pdfjs-dist').then((pdfjsLib) => {
+      // Ensure worker is configured for pdfjs-dist
+      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+      return pdfjsLib;
+    });
+  }
+  return pdfjsPromise;
+}
 
 async function fileToUint8Array(file: File): Promise<Uint8Array> {
   const arrayBuffer = await file.arrayBuffer();
@@ -78,6 +88,7 @@ export async function splitPdf(
     const bwPages: number[] = [];
     
     // We load a separate instance in pdfjs-dist to render pages
+    const pdfjsLib = await getPdfJs();
     const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)) }).promise;
     
     for (let i = 1; i <= totalPages; i++) {
@@ -175,32 +186,49 @@ export async function splitPdf(
   return URL.createObjectURL(zipBlob);
 }
 
-export async function compressPdf(file: File, level: 'low' | 'medium' | 'high' = 'medium', onProgress?: (p: number) => void): Promise<string> {
-  let scale = 1.5;
-  let quality = 0.8;
+type PdfDocumentProxy = Awaited<ReturnType<typeof PdfjsTypes.getDocument>['promise']>;
 
-  if (level === 'low') {
-    scale = 2.0;
-    quality = 0.9;
-  } else if (level === 'medium') {
-    scale = 1.5;
-    quality = 0.7;
-  } else if (level === 'high') {
-    scale = 1.0;
-    quality = 0.5;
-  }
+export type TargetCompressionResult = {
+  url: string;
+  extension: string;
+  originalBytes: number;
+  outputBytes: number;
+  targetReached: boolean;
+};
 
-  const bytes = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+export function buildPdfCompressionLadder(): Array<{ scale: number; quality: number }> {
+  return [
+    { scale: 1.8, quality: 0.88 },
+    { scale: 1.6, quality: 0.82 },
+    { scale: 1.45, quality: 0.75 },
+    { scale: 1.3, quality: 0.68 },
+    { scale: 1.15, quality: 0.6 },
+    { scale: 1.0, quality: 0.52 },
+    { scale: 0.9, quality: 0.45 },
+    { scale: 0.8, quality: 0.38 },
+    { scale: 0.68, quality: 0.31 },
+    { scale: 0.55, quality: 0.25 },
+  ];
+}
+
+async function renderPdfWithSettings(
+  pdf: PdfDocumentProxy,
+  scale: number,
+  quality: number,
+  pageIndices?: number[],
+  onPageProgress?: (completed: number, total: number) => void
+): Promise<Uint8Array> {
   const totalPages = pdf.numPages;
+  const targetPages = pageIndices ?? Array.from({ length: totalPages }, (_, index) => index + 1);
   const outDoc = await PDFDocument.create();
 
-  for (let i = 1; i <= totalPages; i++) {
-    const page = await pdf.getPage(i);
+  for (let idx = 0; idx < targetPages.length; idx++) {
+    const pageNumber = targetPages[idx];
+    const page = await pdf.getPage(pageNumber);
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Could not create canvas context');
 
@@ -220,13 +248,162 @@ export async function compressPdf(file: File, level: 'low' | 'medium' | 'high' =
       height: viewport.height,
     });
 
-    if (onProgress) onProgress(Math.round((i / totalPages) * 90));
+    if (onPageProgress) {
+      onPageProgress(idx + 1, targetPages.length);
+    }
   }
 
-  const pdfBytes = await outDoc.save();
+  return await outDoc.save({ useObjectStreams: true });
+}
+
+export async function compressPdf(file: File, level: 'low' | 'medium' | 'high' = 'medium', onProgress?: (p: number) => void): Promise<string> {
+  let scale = 1.5;
+  let quality = 0.8;
+
+  if (level === 'low') {
+    scale = 2.0;
+    quality = 0.9;
+  } else if (level === 'medium') {
+    scale = 1.5;
+    quality = 0.7;
+  } else if (level === 'high') {
+    scale = 1.0;
+    quality = 0.5;
+  }
+
+  const bytes = await file.arrayBuffer();
+  const pdfjsLib = await getPdfJs();
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+  const pdfBytes = await renderPdfWithSettings(pdf, scale, quality, undefined, (done, total) => {
+    if (onProgress && total > 0) {
+      onProgress(Math.round((done / total) * 90));
+    }
+  });
+
   if (onProgress) onProgress(100);
-  const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+  const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
   return URL.createObjectURL(blob);
+}
+
+export async function compressPdfToTargetSize(
+  file: File,
+  targetBytes: number,
+  onProgress?: (p: number) => void
+): Promise<TargetCompressionResult> {
+  const bytes = await file.arrayBuffer();
+  const pdfjsLib = await getPdfJs();
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+  const totalPages = pdf.numPages;
+  const ladder = buildPdfCompressionLadder();
+
+  if (onProgress) onProgress(5);
+
+  if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
+    const lowest = ladder[ladder.length - 1];
+    const pdfBytes = await renderPdfWithSettings(pdf, lowest.scale, lowest.quality, undefined, (done, total) => {
+      if (onProgress && total > 0) {
+        onProgress(5 + Math.round((done / total) * 90));
+      }
+    });
+    const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+    if (onProgress) onProgress(100);
+    return {
+      url: URL.createObjectURL(blob),
+      extension: 'pdf',
+      originalBytes: file.size,
+      outputBytes: blob.size,
+      targetReached: false,
+    };
+  }
+
+  let bestIndex = ladder.length - 1;
+  let fullRenderCache: Map<number, Uint8Array> | null = null;
+  const maxSteps = Math.ceil(Math.log2(ladder.length)) + 1;
+
+  if (totalPages > 3) {
+    const midPage = Math.ceil(totalPages / 2);
+    const samplePages = Array.from(new Set([1, midPage, totalPages]));
+    const sampleTarget = (targetBytes / totalPages) * samplePages.length;
+
+    let low = 0;
+    let high = ladder.length - 1;
+    let searchStep = 0;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = ladder[mid];
+      const sampleBytes = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality, samplePages);
+      searchStep++;
+      if (onProgress) onProgress(5 + Math.min(35, Math.round((searchStep / maxSteps) * 35)));
+
+      if (sampleBytes.byteLength <= sampleTarget) {
+        bestIndex = mid;
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+  } else {
+    fullRenderCache = new Map();
+    let low = 0;
+    let high = ladder.length - 1;
+    let searchStep = 0;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = ladder[mid];
+      const rendered = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality);
+      fullRenderCache.set(mid, rendered);
+      searchStep++;
+      if (onProgress) onProgress(5 + Math.min(75, Math.round((searchStep / maxSteps) * 75)));
+
+      if (rendered.byteLength <= targetBytes) {
+        bestIndex = mid;
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+  }
+
+  let chosenBytes: Uint8Array | undefined = fullRenderCache?.get(bestIndex);
+  if (!chosenBytes) {
+    const candidate = ladder[bestIndex];
+    chosenBytes = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality, undefined, (done, total) => {
+      if (onProgress && total > 0) {
+        onProgress(40 + Math.round((done / total) * 45));
+      }
+    });
+  }
+
+  let smallestBytes = chosenBytes;
+  let stepIndex = bestIndex;
+  while (chosenBytes.byteLength > targetBytes && stepIndex < ladder.length - 1) {
+    stepIndex++;
+    const nextCandidate = ladder[stepIndex];
+    const cached = fullRenderCache?.get(stepIndex);
+    const nextBytes = cached ?? await renderPdfWithSettings(pdf, nextCandidate.scale, nextCandidate.quality);
+    if (nextBytes.byteLength < smallestBytes.byteLength) {
+      smallestBytes = nextBytes;
+    }
+    chosenBytes = nextBytes;
+    if (onProgress) {
+      const fraction = (stepIndex - bestIndex) / Math.max(1, ladder.length - 1 - bestIndex);
+      onProgress(85 + Math.round(fraction * 10));
+    }
+  }
+
+  const finalBytes = chosenBytes.byteLength <= targetBytes ? chosenBytes : smallestBytes;
+  const blob = new Blob([finalBytes as unknown as BlobPart], { type: 'application/pdf' });
+  if (onProgress) onProgress(100);
+
+  return {
+    url: URL.createObjectURL(blob),
+    extension: 'pdf',
+    originalBytes: file.size,
+    outputBytes: blob.size,
+    targetReached: blob.size <= targetBytes,
+  };
 }
 
 export async function rotatePdf(file: File, rotation: number, mode: 'all' | 'specific', pageRange: string, onProgress?: (p: number) => void): Promise<string> {
@@ -344,15 +521,103 @@ export async function organizePdf(file: File, action: 'reorder' | 'delete', sequ
   return URL.createObjectURL(blob);
 }
 
-export async function imagesToPdf(files: File[], onProgress?: (p: number) => void): Promise<string> {
+export type ImageRasterizer = (file: File) => Promise<{ bytes: Uint8Array; format: 'png' | 'jpeg' }>;
+
+async function defaultRasterizeImage(file: File): Promise<{ bytes: Uint8Array; format: 'png' | 'jpeg' }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error(`Failed to decode image: ${file.name}`));
+      image.src = objectUrl;
+    });
+
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (width <= 0 || height <= 0) {
+      throw new Error(`Invalid image dimensions for: ${file.name}`);
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not create canvas context.');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(`Failed to rasterize image: ${file.name}`))), 'image/png');
+    });
+
+    return {
+      bytes: new Uint8Array(await blob.arrayBuffer()),
+      format: 'png',
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function isPngMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  );
+}
+
+function isJpegMagic(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+async function embedImageFile(pdfDoc: PDFDocument, file: File, rasterize: ImageRasterizer) {
+  const mime = file.type.toLowerCase();
+
+  if (mime === 'image/png') {
+    const imageBytes = await file.arrayBuffer();
+    return pdfDoc.embedPng(imageBytes);
+  }
+
+  if (mime === 'image/jpeg' || mime === 'image/jpg') {
+    const imageBytes = await file.arrayBuffer();
+    return pdfDoc.embedJpg(imageBytes);
+  }
+
+  if (!mime) {
+    const imageBytes = new Uint8Array(await file.arrayBuffer());
+    if (isPngMagic(imageBytes)) {
+      return pdfDoc.embedPng(imageBytes);
+    }
+    if (isJpegMagic(imageBytes)) {
+      return pdfDoc.embedJpg(imageBytes);
+    }
+  }
+
+  const rasterized = await rasterize(file);
+  return rasterized.format === 'png'
+    ? pdfDoc.embedPng(rasterized.bytes)
+    : pdfDoc.embedJpg(rasterized.bytes);
+}
+
+export async function imagesToPdf(
+  files: File[],
+  onProgress?: (p: number) => void,
+  rasterize: ImageRasterizer = defaultRasterizeImage
+): Promise<string> {
   const pdfDoc = await PDFDocument.create();
   let processed = 0;
 
   for (const file of files) {
-    const imageBytes = await file.arrayBuffer();
-    const image = file.type === 'image/png'
-      ? await pdfDoc.embedPng(imageBytes)
-      : await pdfDoc.embedJpg(imageBytes);
+    const image = await embedImageFile(pdfDoc, file, rasterize);
     const page = pdfDoc.addPage([image.width, image.height]);
     page.drawImage(image, {
       x: 0,
@@ -361,7 +626,9 @@ export async function imagesToPdf(files: File[], onProgress?: (p: number) => voi
       height: image.height,
     });
     processed++;
-    if (onProgress) onProgress(Math.round((processed / files.length) * 80));
+    if (onProgress && files.length > 0) {
+      onProgress(Math.round((processed / files.length) * 80));
+    }
   }
 
   const convertedBytes = await pdfDoc.save({ useObjectStreams: true });
@@ -370,10 +637,32 @@ export async function imagesToPdf(files: File[], onProgress?: (p: number) => voi
   return URL.createObjectURL(blob);
 }
 
+export async function createPrintSheetPdf(
+  imageBytes: Uint8Array,
+  format: 'png' | 'jpeg',
+  sheetWidthPt: number,
+  sheetHeightPt: number
+): Promise<Blob> {
+  const pdfDoc = await PDFDocument.create();
+  const image = format === 'png'
+    ? await pdfDoc.embedPng(imageBytes)
+    : await pdfDoc.embedJpg(imageBytes);
+  const page = pdfDoc.addPage([sheetWidthPt, sheetHeightPt]);
+  page.drawImage(image, {
+    x: 0,
+    y: 0,
+    width: sheetWidthPt,
+    height: sheetHeightPt,
+  });
+  const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
+  return new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+}
+
 export type ConversionResult = { url: string; extension: string };
 
 export async function pdfToImages(file: File, onProgress?: (p: number) => void): Promise<ConversionResult> {
   const bytes = await file.arrayBuffer();
+  const pdfjsLib = await getPdfJs();
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
   const totalPages = pdf.numPages;
 
@@ -479,6 +768,7 @@ export async function compressImages(
 
 export async function flattenPdf(file: File, onProgress?: (p: number) => void): Promise<string> {
   const bytes = await file.arrayBuffer();
+  const pdfjsLib = await getPdfJs();
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
   const totalPages = pdf.numPages;
   const outDoc = await PDFDocument.create();
