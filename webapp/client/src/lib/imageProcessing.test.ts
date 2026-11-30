@@ -6,6 +6,7 @@ import {
   binarySearchBlobForTargetSize,
   cleanSignaturePixelBuffer,
   compressImagesToTargetSize,
+  convertImageFormat,
   cropAndTransformImage,
   exportPassportSheet,
   exportPassportSingle,
@@ -269,12 +270,25 @@ test('resizeImages injects PNG pHYs and JPEG APP0 DPI metadata, flattens JPEG, a
     assert.equal(pngRes.extension, 'png');
     assert.equal(logs[0].width, 600);
     assert.equal(logs[0].height, 450);
+    assert.equal(logs[0].fillRects.length, 0);
 
     const pngBytes = new Uint8Array(await (await fetch(pngRes.url)).arrayBuffer());
     URL.revokeObjectURL(pngRes.url);
     assert.equal(String.fromCharCode(pngBytes[37], pngBytes[38], pngBytes[39], pngBytes[40]), 'pHYs');
     const pngView = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
     assert.equal(pngView.getUint32(41), Math.round(300 / 0.0254));
+
+    const webpRes = await resizeImages([pngFile], {
+      width: 200,
+      height: 150,
+      unit: 'px',
+      dpi: 72,
+      lockAspect: false,
+      format: 'webp',
+    });
+    assert.equal(webpRes.extension, 'webp');
+    assert.equal(logs[1].fillRects.length, 0);
+    URL.revokeObjectURL(webpRes.url);
 
     const jpgRes = await resizeImages([pngFile], {
       width: 300,
@@ -285,7 +299,7 @@ test('resizeImages injects PNG pHYs and JPEG APP0 DPI metadata, flattens JPEG, a
       format: 'jpeg',
     });
     assert.equal(jpgRes.extension, 'jpg');
-    assert.equal(logs[1].fillRects[0]?.fillStyle, '#ffffff');
+    assert.equal(logs[2].fillRects[0]?.fillStyle, '#ffffff');
     const jpgBytes = new Uint8Array(await (await fetch(jpgRes.url)).arrayBuffer());
     URL.revokeObjectURL(jpgRes.url);
     assert.equal((jpgBytes[14] << 8) | jpgBytes[15], 600);
@@ -308,7 +322,7 @@ test('resizeImages injects PNG pHYs and JPEG APP0 DPI metadata, flattens JPEG, a
   });
 });
 
-test('compressImagesToTargetSize flattens JPEG background and packages multi-file batches into ZIP', async () => {
+test('compressImagesToTargetSize flattens JPEG background, preserves WebP transparency, and packages batches into ZIP', async () => {
   await withMockBrowserCanvas(
     async (logs) => {
       const f1 = new File([new Uint8Array(5000)], 'a.png', { type: 'image/png' });
@@ -321,9 +335,36 @@ test('compressImagesToTargetSize flattens JPEG background and packages multi-fil
       const zip = await JSZip.loadAsync(await (await fetch(res.url)).arrayBuffer());
       URL.revokeObjectURL(res.url);
       assert.deepEqual(Object.keys(zip.files).sort(), ['a_compressed.jpg', 'b_compressed.jpg']);
+
+      const webpStart = logs.length;
+      const webpRes = await compressImagesToTargetSize([f1], 1200, 'webp');
+      assert.equal(webpRes.extension, 'webp');
+      assert.ok(logs.slice(webpStart).every((l) => l.fillRects.length === 0));
+      URL.revokeObjectURL(webpRes.url);
     },
     { imageWidth: 1000, imageHeight: 800 },
   );
+});
+
+test('convertImageFormat preserves alpha transparency for PNG and WebP while flattening JPEG', async () => {
+  await withMockBrowserCanvas(async (logs) => {
+    const src = new File([ONE_PX_PNG], 'icon.png', { type: 'image/png' });
+
+    const pngOut = await convertImageFormat([src], 'png');
+    assert.equal(pngOut.extension, 'png');
+    assert.equal(logs[0].fillRects.length, 0);
+    URL.revokeObjectURL(pngOut.url);
+
+    const webpOut = await convertImageFormat([src], 'webp');
+    assert.equal(webpOut.extension, 'webp');
+    assert.equal(logs[1].fillRects.length, 0);
+    URL.revokeObjectURL(webpOut.url);
+
+    const jpgOut = await convertImageFormat([src], 'jpeg');
+    assert.equal(jpgOut.extension, 'jpg');
+    assert.equal(logs[2].fillRects[0]?.fillStyle, '#ffffff');
+    URL.revokeObjectURL(jpgOut.url);
+  });
 });
 
 test('mergeImages flattens transparent background onto #ffffff for JPEG and draws borders', async () => {

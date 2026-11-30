@@ -181,7 +181,7 @@ function renderSourceToCanvas(
   width: number,
   height: number,
   format: ImageOutputFormat,
-  backgroundColor = '#ffffff',
+  backgroundColor?: string,
 ): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas2d(width, height);
   const bgFill = resolveBackgroundFill(format, backgroundColor);
@@ -487,7 +487,7 @@ export async function convertImageFormat(
       width,
       height,
       targetFormat,
-      options.backgroundColor || '#ffffff',
+      options.backgroundColor,
     );
     return canvasToBlob(
       canvas,
@@ -652,7 +652,6 @@ export async function compressImagesToTargetSize(
         clampDimension(origW * scale),
         clampDimension(origH * scale),
         format,
-        '#ffffff',
       );
       return canvasToBlob(canvas, format, quality);
     };
@@ -811,7 +810,6 @@ export async function resizeImages(
         clampDimension(dims.width * scale),
         clampDimension(dims.height * scale),
         outFormat,
-        '#ffffff',
       );
       const rawBlob = await canvasToBlob(canvas, outFormat, quality);
       return applyDpiToBlob(rawBlob, outFormat, options.dpi);
@@ -1028,7 +1026,6 @@ export async function exportPassportSingle(
       clampDimension(canvas.width * scale),
       clampDimension(canvas.height * scale),
       format,
-      '#ffffff',
     );
     const rawBlob = await canvasToBlob(outCanvas, format, quality);
     return applyDpiToBlob(rawBlob, format, dpi);
