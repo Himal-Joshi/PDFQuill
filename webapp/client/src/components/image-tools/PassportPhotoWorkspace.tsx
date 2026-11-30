@@ -67,6 +67,9 @@ type DecodedFileRecord = {
 
 type SingleExportRecord = {
   file: File;
+  fileName: string;
+  targetKb: number | null;
+  signature: string;
   result: TargetCompressionResult;
 };
 
@@ -79,7 +82,14 @@ type SheetExportResult = {
 
 type SheetExportRecord = {
   file: File;
+  fileName: string;
+  signature: string;
   result: SheetExportResult;
+};
+
+type ExportingSession = {
+  file: File;
+  mode: StudioTab;
 };
 
 type DragSession = {
@@ -329,7 +339,7 @@ export function PassportPhotoWorkspace({
   const [bgProgress, setBgProgress] = useState<number>(0);
   const [bgError, setBgError] = useState<string | null>(null);
 
-  const [exportingFile, setExportingFile] = useState<File | null>(null);
+  const [exportingSession, setExportingSession] = useState<ExportingSession | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [singleExportRecord, setSingleExportRecord] = useState<SingleExportRecord | null>(null);
   const [sheetExportRecord, setSheetExportRecord] = useState<SheetExportRecord | null>(null);
@@ -337,7 +347,8 @@ export function PassportPhotoWorkspace({
   const mountedRef = useRef<boolean>(true);
   const latestFileRef = useRef<File | null>(file);
   const bgRequestIdRef = useRef<number>(0);
-  const exportRequestIdRef = useRef<number>(0);
+  const singleExportRequestIdRef = useRef<number>(0);
+  const sheetExportRequestIdRef = useRef<number>(0);
   const singleUrlRef = useRef<string | null>(null);
   const sheetUrlRef = useRef<string | null>(null);
   const pendingCutoutUrlsRef = useRef<Set<string>>(new Set());
@@ -372,7 +383,8 @@ export function PassportPhotoWorkspace({
     return () => {
       mountedRef.current = false;
       bgRequestIdRef.current += 1;
-      exportRequestIdRef.current += 1;
+      singleExportRequestIdRef.current += 1;
+      sheetExportRequestIdRef.current += 1;
       revokeExportUrls();
       revokePendingCutoutUrls();
     };
@@ -384,7 +396,8 @@ export function PassportPhotoWorkspace({
 
     latestFileRef.current = file;
     bgRequestIdRef.current += 1;
-    exportRequestIdRef.current += 1;
+    singleExportRequestIdRef.current += 1;
+    sheetExportRequestIdRef.current += 1;
     revokeExportUrls();
     revokePendingCutoutUrls();
 
@@ -397,7 +410,7 @@ export function PassportPhotoWorkspace({
       setBgProcessingFile(null);
       setBgProgress(0);
       setBgError(null);
-      setExportingFile(null);
+      setExportingSession(null);
       setExportError(null);
       setDropError(null);
       setZoom(1);
@@ -451,17 +464,6 @@ export function PassportPhotoWorkspace({
     file && cutoutRecord && cutoutRecord.file === file ? cutoutRecord.img : null;
   const activeSourceImg = useCutout && activeCutoutImg ? activeCutoutImg : activeDecodedImg;
 
-  const isRemovingBg = Boolean(file && bgProcessingFile === file);
-  const isExporting = Boolean(file && exportingFile === file);
-  const activeSingleResult =
-    file && singleExportRecord && singleExportRecord.file === file
-      ? singleExportRecord.result
-      : null;
-  const activeSheetResult =
-    file && sheetExportRecord && sheetExportRecord.file === file
-      ? sheetExportRecord.result
-      : null;
-
   const rawOutputWidth = physicalToPixels(dimWidth, dimUnit, dpi);
   const rawOutputHeight = physicalToPixels(dimHeight, dimUnit, dpi);
   const hasValidDimensions =
@@ -475,6 +477,63 @@ export function PassportPhotoWorkspace({
   const panX = Math.round(panXNorm * outputWidth);
   const panY = Math.round(panYNorm * outputHeight);
   const totalRotation = baseRotate90 + fineRotateDeg;
+
+  const photoSettingsSignature = `${useCutout && Boolean(activeCutoutImg) ? 'cutout' : 'orig'}|${backgroundColor}|${dimWidth}|${dimHeight}|${dimUnit}|${dpi}|${zoom}|${panXNorm}|${panYNorm}|${baseRotate90}|${fineRotateDeg}|${brightness}|${contrast}|${saturation}`;
+  const singleExportSignature = `${photoSettingsSignature}|${singleFormat}|${targetSizeEnabled ? targetKb : 'none'}`;
+  const sheetExportSignature = `${photoSettingsSignature}|${sheetPresetId}|${sheetCopies}|${sheetMarginMm}|${sheetGapMm}|${showCutLines}|${sheetFormat}`;
+
+  // Revoke and clear single-photo export results whenever framing, backdrop, dimensions, or single-export settings change.
+  useEffect(() => {
+    singleExportRequestIdRef.current += 1;
+    if (singleUrlRef.current) {
+      URL.revokeObjectURL(singleUrlRef.current);
+      singleUrlRef.current = null;
+    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSingleExportRecord(null);
+      setExportingSession((prev) => (prev?.mode === 'single' ? null : prev));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [singleExportSignature]);
+
+  // Revoke and clear print-sheet export results whenever framing, backdrop, dimensions, or sheet settings change.
+  useEffect(() => {
+    sheetExportRequestIdRef.current += 1;
+    if (sheetUrlRef.current) {
+      URL.revokeObjectURL(sheetUrlRef.current);
+      sheetUrlRef.current = null;
+    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setSheetExportRecord(null);
+      setExportingSession((prev) => (prev?.mode === 'sheet' ? null : prev));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sheetExportSignature]);
+
+  const isRemovingBg = Boolean(file && bgProcessingFile === file);
+  const isExporting = Boolean(file && exportingSession && exportingSession.file === file);
+  const activeSingleRecord =
+    file &&
+    singleExportRecord &&
+    singleExportRecord.file === file &&
+    singleExportRecord.signature === singleExportSignature
+      ? singleExportRecord
+      : null;
+  const activeSheetRecord =
+    file &&
+    sheetExportRecord &&
+    sheetExportRecord.file === file &&
+    sheetExportRecord.signature === sheetExportSignature
+      ? sheetExportRecord
+      : null;
 
   const activeSheetPreset = useMemo(
     () => PRINT_SHEET_PRESETS.find((p) => p.id === sheetPresetId) ?? PRINT_SHEET_PRESETS[0],
@@ -889,8 +948,10 @@ export function PassportPhotoWorkspace({
       return;
     }
 
-    const requestId = ++exportRequestIdRef.current;
-    setExportingFile(targetFile);
+    const exportSignature = singleExportSignature;
+    const targetKbSnapshot = targetSizeEnabled ? targetKb : null;
+    const requestId = ++singleExportRequestIdRef.current;
+    setExportingSession({ file: targetFile, mode: 'single' });
     setExportError(null);
 
     try {
@@ -910,14 +971,14 @@ export function PassportPhotoWorkspace({
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        singleExportRequestIdRef.current !== requestId
       ) {
         return;
       }
 
       const targetBytes =
-        targetSizeEnabled && Number.isFinite(targetKb) && targetKb > 0
-          ? Math.round(targetKb * 1024)
+        targetKbSnapshot !== null && Number.isFinite(targetKbSnapshot) && targetKbSnapshot > 0
+          ? Math.round(targetKbSnapshot * 1024)
           : null;
 
       const result = await exportPassportSingle(photoCanvas, dpi, singleFormat, targetBytes);
@@ -925,7 +986,7 @@ export function PassportPhotoWorkspace({
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        singleExportRequestIdRef.current !== requestId
       ) {
         URL.revokeObjectURL(result.url);
         return;
@@ -935,13 +996,19 @@ export function PassportPhotoWorkspace({
         URL.revokeObjectURL(singleUrlRef.current);
       }
       singleUrlRef.current = result.url;
-      setSingleExportRecord({ file: targetFile, result });
+      setSingleExportRecord({
+        file: targetFile,
+        fileName: `${getDownloadBaseName(targetFile)}_passport.${result.extension}`,
+        targetKb: targetKbSnapshot,
+        signature: exportSignature,
+        result,
+      });
       onSuccessUsage();
     } catch (err: unknown) {
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        singleExportRequestIdRef.current !== requestId
       ) {
         return;
       }
@@ -951,9 +1018,9 @@ export function PassportPhotoWorkspace({
       if (
         mountedRef.current &&
         latestFileRef.current === targetFile &&
-        exportRequestIdRef.current === requestId
+        singleExportRequestIdRef.current === requestId
       ) {
-        setExportingFile(null);
+        setExportingSession((prev) => (prev?.mode === 'single' ? null : prev));
       }
     }
   };
@@ -975,8 +1042,10 @@ export function PassportPhotoWorkspace({
       return;
     }
 
-    const requestId = ++exportRequestIdRef.current;
-    setExportingFile(targetFile);
+    const exportSignature = sheetExportSignature;
+    const sheetPresetIdSnapshot = activeSheetPreset.id;
+    const requestId = ++sheetExportRequestIdRef.current;
+    setExportingSession({ file: targetFile, mode: 'sheet' });
     setExportError(null);
 
     try {
@@ -996,7 +1065,7 @@ export function PassportPhotoWorkspace({
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        sheetExportRequestIdRef.current !== requestId
       ) {
         return;
       }
@@ -1016,7 +1085,7 @@ export function PassportPhotoWorkspace({
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        sheetExportRequestIdRef.current !== requestId
       ) {
         URL.revokeObjectURL(result.url);
         return;
@@ -1026,13 +1095,18 @@ export function PassportPhotoWorkspace({
         URL.revokeObjectURL(sheetUrlRef.current);
       }
       sheetUrlRef.current = result.url;
-      setSheetExportRecord({ file: targetFile, result });
+      setSheetExportRecord({
+        file: targetFile,
+        fileName: `${getDownloadBaseName(targetFile)}_sheet_${sheetPresetIdSnapshot}.${result.extension}`,
+        signature: exportSignature,
+        result,
+      });
       onSuccessUsage();
     } catch (err: unknown) {
       if (
         !mountedRef.current ||
         latestFileRef.current !== targetFile ||
-        exportRequestIdRef.current !== requestId
+        sheetExportRequestIdRef.current !== requestId
       ) {
         return;
       }
@@ -1042,9 +1116,9 @@ export function PassportPhotoWorkspace({
       if (
         mountedRef.current &&
         latestFileRef.current === targetFile &&
-        exportRequestIdRef.current === requestId
+        sheetExportRequestIdRef.current === requestId
       ) {
-        setExportingFile(null);
+        setExportingSession((prev) => (prev?.mode === 'sheet' ? null : prev));
       }
     }
   };
@@ -1054,15 +1128,6 @@ export function PassportPhotoWorkspace({
   const isCustomSwatchSelected = !STUDIO_SWATCHES.some(
     (s) => s.hex.toLowerCase() === backgroundColor.toLowerCase(),
   );
-
-  const singleDownloadName =
-    file && activeSingleResult
-      ? `${getDownloadBaseName(file)}_passport.${activeSingleResult.extension}`
-      : '';
-  const sheetDownloadName =
-    file && activeSheetResult
-      ? `${getDownloadBaseName(file)}_sheet_${activeSheetPreset.id}.${activeSheetResult.extension}`
-      : '';
 
   const guideSvgGeometry = useMemo(() => {
     const cx = outputWidth / 2;
@@ -1983,21 +2048,21 @@ export function PassportPhotoWorkspace({
                   )}
                 </button>
 
-                {activeSingleResult && (
+                {activeSingleRecord && (
                   <div className="space-y-3">
                     <ExportDownloadButton
-                      url={activeSingleResult.url}
-                      fileName={singleDownloadName}
-                      label={`Download ${activeSingleResult.extension.toUpperCase()}`}
+                      url={activeSingleRecord.result.url}
+                      fileName={activeSingleRecord.fileName}
+                      label={`Download ${activeSingleRecord.result.extension.toUpperCase()}`}
                       isNativeApp={isNativeApp}
                       onNativeDownload={onNativeDownload}
                     />
 
                     <CompressionStatsBanner
-                      originalBytes={activeSingleResult.originalBytes}
-                      outputBytes={activeSingleResult.outputBytes}
-                      targetReached={activeSingleResult.targetReached}
-                      targetKb={targetSizeEnabled ? targetKb : null}
+                      originalBytes={activeSingleRecord.result.originalBytes}
+                      outputBytes={activeSingleRecord.result.outputBytes}
+                      targetReached={activeSingleRecord.result.targetReached}
+                      targetKb={activeSingleRecord.targetKb}
                     />
                   </div>
                 )}
@@ -2176,23 +2241,23 @@ export function PassportPhotoWorkspace({
                   )}
                 </button>
 
-                {activeSheetResult && (
+                {activeSheetRecord && (
                   <div className="space-y-2.5">
                     <ExportDownloadButton
-                      url={activeSheetResult.url}
-                      fileName={sheetDownloadName}
-                      label={`Download ${activeSheetResult.extension.toUpperCase()} Sheet`}
+                      url={activeSheetRecord.result.url}
+                      fileName={activeSheetRecord.fileName}
+                      label={`Download ${activeSheetRecord.result.extension.toUpperCase()} Sheet`}
                       isNativeApp={isNativeApp}
                       onNativeDownload={onNativeDownload}
                     />
 
                     <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-200">
                       <span>
-                        {activeSheetResult.copies}{' '}
-                        {activeSheetResult.copies === 1 ? 'photo' : 'photos'} tiled
+                        {activeSheetRecord.result.copies}{' '}
+                        {activeSheetRecord.result.copies === 1 ? 'photo' : 'photos'} tiled
                       </span>
                       <span className="font-bold tabular-nums">
-                        {formatBytes(activeSheetResult.outputBytes)}
+                        {formatBytes(activeSheetRecord.result.outputBytes)}
                       </span>
                     </div>
                   </div>
