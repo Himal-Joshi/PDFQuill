@@ -880,7 +880,7 @@ export function SignatureMakerWorkspace({
         ? 'Upload a photo or scan of your signature to clean and export.'
         : isDecodingUpload
           ? null
-          : 'No visible ink detected — try lowering the paper background threshold.';
+          : 'No visible ink detected — try raising the paper background threshold.';
 
   return (
     <div className="space-y-5">
