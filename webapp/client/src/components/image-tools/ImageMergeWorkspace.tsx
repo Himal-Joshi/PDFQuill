@@ -146,7 +146,7 @@ export function ImageMergeWorkspace({
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [isDropActive, setIsDropActive] = useState<boolean>(false);
 
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [processingFiles, setProcessingFiles] = useState<File[] | null>(null);
   const [progress, setProgress] = useState<number>(0);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportRecord, setExportRecord] = useState<ExportRecord | null>(null);
@@ -155,6 +155,9 @@ export function ImageMergeWorkspace({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const resultUrlRef = useRef<string | null>(null);
   const resultOwnerFilesRef = useRef<File[] | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const latestFilesRef = useRef<File[]>(files);
+  const exportRequestIdRef = useRef<number>(0);
 
   const effectiveBackgroundColor =
     format === 'jpeg' && backgroundColor === 'transparent' ? '#ffffff' : backgroundColor;
@@ -230,8 +233,9 @@ export function ImageMergeWorkspace({
     };
   }, [files]);
 
-  // Revoke exported object URL when files change/clear.
+  // Track latest files and revoke exported object URL when files change/clear.
   useEffect(() => {
+    latestFilesRef.current = files;
     if (resultUrlRef.current && resultOwnerFilesRef.current !== files) {
       URL.revokeObjectURL(resultUrlRef.current);
       resultUrlRef.current = null;
@@ -239,9 +243,11 @@ export function ImageMergeWorkspace({
     }
   }, [files]);
 
-  // Revoke any remaining exported object URL on unmount.
+  // Track mount status and revoke any remaining exported object URL on unmount.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (resultUrlRef.current) {
         URL.revokeObjectURL(resultUrlRef.current);
         resultUrlRef.current = null;
@@ -343,6 +349,7 @@ export function ImageMergeWorkspace({
     }
   }, [decodedEntries, layoutResult, effectiveBackgroundColor, borderWidth, borderColor]);
 
+  const isProcessing = processingFiles !== null && processingFiles === files;
   const activeResult = exportRecord && exportRecord.files === files ? exportRecord.result : null;
   const downloadFileName = activeResult ? `merged-image.${activeResult.extension}` : '';
 
@@ -412,7 +419,10 @@ export function ImageMergeWorkspace({
       return;
     }
 
-    setIsProcessing(true);
+    const exportFiles = files;
+    const requestId = ++exportRequestIdRef.current;
+
+    setProcessingFiles(exportFiles);
     setProgress(0);
     setExportError(null);
 
@@ -423,7 +433,7 @@ export function ImageMergeWorkspace({
           : null;
 
       const result = await mergeImages(
-        files,
+        exportFiles,
         {
           layout,
           align,
@@ -437,21 +447,51 @@ export function ImageMergeWorkspace({
           format,
           targetBytes,
         },
-        setProgress,
+        (nextProgress) => {
+          if (
+            mountedRef.current &&
+            latestFilesRef.current === exportFiles &&
+            exportRequestIdRef.current === requestId
+          ) {
+            setProgress(nextProgress);
+          }
+        },
       );
+
+      if (
+        !mountedRef.current ||
+        latestFilesRef.current !== exportFiles ||
+        exportRequestIdRef.current !== requestId
+      ) {
+        URL.revokeObjectURL(result.url);
+        return;
+      }
 
       if (resultUrlRef.current) {
         URL.revokeObjectURL(resultUrlRef.current);
       }
       resultUrlRef.current = result.url;
-      resultOwnerFilesRef.current = files;
-      setExportRecord({ files, result });
+      resultOwnerFilesRef.current = exportFiles;
+      setExportRecord({ files: exportFiles, result });
       onSuccessUsage();
     } catch (err: unknown) {
+      if (
+        !mountedRef.current ||
+        latestFilesRef.current !== exportFiles ||
+        exportRequestIdRef.current !== requestId
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Failed to merge images.';
       setExportError(message);
     } finally {
-      setIsProcessing(false);
+      if (
+        mountedRef.current &&
+        latestFilesRef.current === exportFiles &&
+        exportRequestIdRef.current === requestId
+      ) {
+        setProcessingFiles(null);
+      }
     }
   };
 
