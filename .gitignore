@@ -11,6 +11,7 @@ webapp/server/outputs/
 *.xlsx
 *.zip
 *.png
+!webapp/client/src-tauri/icons/**/*.png
 *.log
 graphify-out/
 audit-artifacts/
