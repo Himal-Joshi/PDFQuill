@@ -73,14 +73,6 @@ A privacy-first, client-side React and Vite toolkit for everyday PDF editing, co
 
 <!-- Note: Daily usage counts are tracked per browser in localStorage under `pdfquill_usage_YYYY-MM-DD`, not in Firebase. -->
 
-## Screenshots
-
-<!-- TODO: Capture and add these files under docs/screenshots/ (note: .gitignore currently ignores *.png, so add `!docs/screenshots/*.png` if committing them). -->
-
-![PDFQuill tool grid home view](docs/screenshots/home.png)
-![PDFQuill interactive PDF editor](docs/screenshots/pdf-editor.png)
-![PDFQuill OCR and processing workspace](docs/screenshots/ocr-workspace.png)
-
 ## Tech Stack
 
 - **UI & Build:** React 19, TypeScript 6, Vite 8, Tailwind CSS 4, Framer Motion, Lucide React
