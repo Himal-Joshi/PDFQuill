@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EditorElement, EditorToolMode, FontChoice, ShapeType } from './types.ts';
 import { EditorPage } from './EditorPage.tsx';
 
+const EMPTY_ELEMENTS: EditorElement[] = [];
+
 interface EditorCanvasProps {
-  pdfDoc: any;
+  pdfDoc: PDFDocumentProxy;
   numPages: number;
   currentPage: number; // 0-based
   zoom: number;        // e.g. 1.0 = 100%
@@ -36,10 +39,9 @@ interface EditorCanvasProps {
   onPageVisible?: (pageIndex: number) => void;
 }
 
-export function EditorCanvas({
+export const EditorCanvas = memo(function EditorCanvas({
   pdfDoc,
   numPages,
-  currentPage: _currentPage,
   zoom,
   elements,
   activeTool,
@@ -69,6 +71,16 @@ export function EditorCanvas({
   onPageVisible,
 }: EditorCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const elementsByPage = useMemo(() => {
+    const map = new Map<number, EditorElement[]>();
+    for (const el of elements) {
+      const list = map.get(el.pageIndex);
+      if (list) list.push(el);
+      else map.set(el.pageIndex, [el]);
+    }
+    return map;
+  }, [elements]);
 
   // Intersection observer to track which page is actively centered in viewport during scroll
   useEffect(() => {
@@ -110,7 +122,7 @@ export function EditorCanvas({
             pdfDoc={pdfDoc}
             pageIndex={idx}
             zoom={zoom}
-            elements={elements}
+            pageElements={elementsByPage.get(idx) ?? EMPTY_ELEMENTS}
             activeTool={activeTool}
             selectedElementId={selectedElementId}
             shapeType={shapeType}
@@ -136,4 +148,4 @@ export function EditorCanvas({
       ))}
     </div>
   );
-}
+});
