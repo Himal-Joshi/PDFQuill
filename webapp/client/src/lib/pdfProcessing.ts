@@ -7,9 +7,11 @@ let pdfjsPromise: Promise<typeof PdfjsTypes> | null = null;
 
 async function getPdfJs(): Promise<typeof PdfjsTypes> {
   if (!pdfjsPromise) {
-    pdfjsPromise = import('pdfjs-dist').then((pdfjsLib) => {
-      // Ensure worker is configured for pdfjs-dist
-      pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+    pdfjsPromise = Promise.all([
+      import('pdfjs-dist'),
+      import('./pdfjsSetup'),
+    ]).then(([pdfjsLib, { configurePdfJsWorker }]) => {
+      configurePdfJsWorker(pdfjsLib);
       return pdfjsLib;
     });
   }

@@ -4,13 +4,9 @@ import Tesseract from 'tesseract.js';
 import jsQR from 'jsqr';
 
 import { isNative } from './platform';
+import { configurePdfJsWorker } from './pdfjsSetup';
 
-// Ensure worker is configured for pdfjs-dist
-if (isNative()) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/local-assets/pdfjs/pdf.worker.min.mjs';
-} else {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-}
+configurePdfJsWorker(pdfjsLib);
 
 /** Supported OCR languages with display names */
 export const OCR_LANGUAGES: { code: string; label: string }[] = [

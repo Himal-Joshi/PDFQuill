@@ -5,9 +5,9 @@
  */
 
 import * as pdfjsLib from 'pdfjs-dist';
+import { configurePdfJsWorker } from './pdfjsSetup';
 
-// Use CDN worker that matches the installed version exactly
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+configurePdfJsWorker(pdfjsLib);
 
 export interface PageThumbnail {
   /** 1-based page number */
