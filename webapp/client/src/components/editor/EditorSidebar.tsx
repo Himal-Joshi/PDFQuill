@@ -67,7 +67,7 @@ export function EditorSidebar({
               <div className="relative w-full aspect-[1/1.35] bg-slate-100 dark:bg-slate-800 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-xs">
                 {thumb ? (
                   <img
-                    src={thumb.dataUrl}
+                    src={thumb.url}
                     alt={`Page ${idx + 1}`}
                     className="w-full h-full object-contain"
                   />

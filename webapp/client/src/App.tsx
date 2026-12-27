@@ -19,7 +19,6 @@ import {
   Loader2,
   Merge,
   Minimize2,
-  Maximize2,
   ChevronLeft,
   ChevronRight,
   PenTool,
@@ -98,7 +97,14 @@ import { PassportPhotoWorkspace } from './components/image-tools/PassportPhotoWo
 import { ImageCropWorkspace } from './components/image-tools/ImageCropWorkspace';
 import { SignatureMakerWorkspace } from './components/image-tools/SignatureMakerWorkspace';
 
-import { generateThumbnails, getPageImage, type PageThumbnail } from './lib/pdfThumbnails';
+import {
+  acquirePdfDocument,
+  releasePdfDocument,
+  getPageImage,
+  revokeThumbnailUrl,
+} from './lib/pdfThumbnails';
+import { PdfThumbnailGrid } from './components/pdf/PdfThumbnailGrid';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -703,9 +709,12 @@ function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, []);
 
-  // Thumbnail state
-  const [thumbnails, setThumbnails] = useState<PageThumbnail[]>([]);
+  // Cached PDF document & page order (visible-only thumbnails rendered by PdfThumbnailGrid)
+  const [activePdfDoc, setActivePdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pageOrder, setPageOrder] = useState<number[]>([]);
   const [loadingThumbnails, setLoadingThumbnails] = useState(false);
+  const [pdfDocError, setPdfDocError] = useState<string | null>(null);
+  const [pdfLoadAttempt, setPdfLoadAttempt] = useState(0);
 
   const mergeImageInputRef = useRef<HTMLInputElement | null>(null);
   const resizeUnitRef = useRef<PhysicalUnit | '%'>(resizeUnit);
@@ -753,35 +762,15 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [clearProcessedOutput]);
 
-  // Drag and drop state for thumbnails
-  const dragItem = useRef<number | null>(null);
-  const dragOverItem = useRef<number | null>(null);
-
-  const handleDragStart = (e: React.DragEvent<HTMLDivElement>, index: number) => {
-    dragItem.current = index;
-    e.currentTarget.classList.add('opacity-50', 'scale-95');
-  };
-
-  const handleDragEnter = (_e: React.DragEvent<HTMLDivElement>, index: number) => {
-    dragOverItem.current = index;
-  };
-
-  const handleDragEnd = (e: React.DragEvent<HTMLDivElement>) => {
-    e.currentTarget.classList.remove('opacity-50', 'scale-95');
-    if (dragItem.current !== null && dragOverItem.current !== null && dragItem.current !== dragOverItem.current) {
-      const copyThumbnails = [...thumbnails];
-      const dragItemContent = copyThumbnails[dragItem.current];
-      copyThumbnails.splice(dragItem.current, 1);
-      copyThumbnails.splice(dragOverItem.current, 0, dragItemContent);
-      dragItem.current = null;
-      dragOverItem.current = null;
-      setThumbnails(copyThumbnails);
-
+  const handleReorderPages = useCallback(
+    (nextOrder: number[]) => {
+      setPageOrder(nextOrder);
       if (activeTool === 'organize' && organizeAction === 'reorder') {
-        setPageRange(copyThumbnails.map(t => t.pageNumber).join(','));
+        setPageRange(nextOrder.join(','));
       }
-    }
-  };
+    },
+    [activeTool, organizeAction],
+  );
 
   const selectedTool = useMemo(
     () => tools.find((tool) => tool.id === activeTool) ?? tools[0],
@@ -819,7 +808,10 @@ function App() {
     setResizeSourceDims(null);
     setError('');
     setWatermarkImage(null);
-    setThumbnails([]);
+    setActivePdfDoc(null);
+    setPageOrder([]);
+    setPreviewIndex(null);
+    setPdfDocError(null);
     setOcrProgress(null);
     setOcrTextResult(null);
     setBgProgress(null);
@@ -834,12 +826,13 @@ function App() {
   };
 
   const handleDownloadPreviewPdf = async () => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) return;
+    if (previewIndex === null || !files[0] || !pageOrder[previewIndex]) return;
+    const pageNum = pageOrder[previewIndex];
     try {
       const arrayBuffer = await files[0].arrayBuffer();
       const sourceDoc = await PDFDocument.load(arrayBuffer);
       const newDoc = await PDFDocument.create();
-      const [copiedPage] = await newDoc.copyPages(sourceDoc, [thumbnails[previewIndex].pageNumber - 1]);
+      const [copiedPage] = await newDoc.copyPages(sourceDoc, [pageNum - 1]);
       newDoc.addPage(copiedPage);
       const pdfBytes = await newDoc.save();
 
@@ -847,53 +840,89 @@ function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `page-${thumbnails[previewIndex].pageNumber}-${files[0].name}`;
+      a.download = `page-${pageNum}-${files[0].name}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       console.error(err);
     }
   };
 
   const handleDownloadPreviewPng = async () => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) return;
+    if (previewIndex === null || !files[0] || !pageOrder[previewIndex]) return;
+    const pageNum = pageOrder[previewIndex];
+    let tempUrl: string | null = null;
     try {
-      let dataUrl = highResPreview;
-      if (!dataUrl) {
-        dataUrl = await getPageImage(files[0], thumbnails[previewIndex].pageNumber, 2000);
-      }
+      const imgUrl = highResPreview || (tempUrl = await getPageImage(files[0], pageNum, 2000));
       const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `page-${thumbnails[previewIndex].pageNumber}-${files[0].name.replace(/\.[^/.]+$/, "")}.png`;
+      a.href = imgUrl;
+      a.download = `page-${pageNum}-${files[0].name.replace(/\.[^/.]+$/, '')}.jpg`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
     } catch (err) {
       console.error(err);
+    } finally {
+      if (tempUrl) window.setTimeout(() => revokeThumbnailUrl(tempUrl), 1000);
     }
   };
 
-  // Generate thumbnails when files change (for single-file PDF tools)
+  // Acquire one cached PDFDocumentProxy for files[0] and destroy() on remove/change/tool switch
   useEffect(() => {
-    if (files.length === 0 || !activeTool || SKIP_PAGE_THUMBNAILS_TOOLS.has(activeTool)) {
-      Promise.resolve().then(() => setThumbnails([]));
+    const primaryFile = files[0];
+    const shouldPreview =
+      !!primaryFile &&
+      !!activeTool &&
+      !SKIP_PAGE_THUMBNAILS_TOOLS.has(activeTool) &&
+      (primaryFile.type === 'application/pdf' || primaryFile.name.toLowerCase().endsWith('.pdf'));
+
+    if (!shouldPreview || !primaryFile) {
+      Promise.resolve().then(() => {
+        setActivePdfDoc(null);
+        setPageOrder([]);
+        setPdfDocError(null);
+        setLoadingThumbnails(false);
+        setPreviewIndex(null);
+      });
       return;
     }
-    // For single-file PDF tools, generate thumbnails of the first file
-    if (files.length >= 1 && files[0].type === 'application/pdf') {
-      Promise.resolve().then(() => {
-        setLoadingThumbnails(true);
-        generateThumbnails(files[0], 180)
-          .then((t) => setThumbnails(t))
-          .catch(() => setThumbnails([]))
-          .finally(() => setLoadingThumbnails(false));
+
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      setLoadingThumbnails(true);
+      setPdfDocError(null);
+    });
+
+    acquirePdfDocument(primaryFile)
+      .then((doc) => {
+        if (cancelled) return;
+        setActivePdfDoc(doc);
+        setPageOrder(Array.from({ length: doc.numPages }, (_, i) => i + 1));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setActivePdfDoc(null);
+        setPageOrder([]);
+        const name = typeof err === 'object' && err !== null && 'name' in err ? String((err as { name: string }).name) : '';
+        setPdfDocError(
+          name === 'PasswordException'
+            ? 'This PDF is password-protected. Unlock it first to preview pages.'
+            : 'Could not read this PDF for preview. Check that the file is valid and try again.',
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingThumbnails(false);
       });
-    } else {
-      Promise.resolve().then(() => setThumbnails([]));
-    }
-  }, [files, activeTool]);
+
+    return () => {
+      cancelled = true;
+      void releasePdfDocument(primaryFile);
+    };
+  }, [files, activeTool, pdfLoadAttempt]);
 
   // Decode natural image dimensions for Image Resizer & DPI tool
   useEffect(() => {
@@ -942,32 +971,52 @@ function App() {
     };
   }, [activeTool, files]);
 
-  // Fetch high-res image when preview index changes
+  // Fetch high-res image when preview index changes (reuses cached doc, supports cancel, revokes blob URL)
   useEffect(() => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) {
-      Promise.resolve().then(() => setHighResPreview(null));
+    const pageNum = previewIndex !== null ? pageOrder[previewIndex] : undefined;
+    if (pageNum === undefined || !files[0]) {
+      Promise.resolve().then(() => {
+        setHighResPreview((prev) => {
+          revokeThumbnailUrl(prev);
+          return null;
+        });
+      });
       return;
     }
 
-    let isMounted = true;
+    const controller = new AbortController();
+    let activeUrl: string | null = null;
     Promise.resolve().then(() => {
-      if (!isMounted) return;
+      if (controller.signal.aborted) return;
       setIsLoadingPreview(true);
-      getPageImage(files[0], thumbnails[previewIndex].pageNumber)
-        .then((dataUrl) => {
-          if (isMounted) {
-            setHighResPreview(dataUrl);
-            setIsLoadingPreview(false);
+      getPageImage(files[0], pageNum, 1600, controller.signal)
+        .then((url) => {
+          if (controller.signal.aborted) {
+            revokeThumbnailUrl(url);
+            return;
           }
+          activeUrl = url;
+          setHighResPreview((prev) => {
+            if (prev !== url) revokeThumbnailUrl(prev);
+            return url;
+          });
+          setIsLoadingPreview(false);
         })
-        .catch((err) => {
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
           console.error('Failed to load high-res preview:', err);
-          if (isMounted) setIsLoadingPreview(false);
+          setIsLoadingPreview(false);
         });
     });
 
-    return () => { isMounted = false; };
-  }, [previewIndex, files, thumbnails]);
+    return () => {
+      controller.abort();
+      if (activeUrl) {
+        revokeThumbnailUrl(activeUrl);
+      }
+    };
+  }, [previewIndex, files, pageOrder]);
 
   // Clean up object URLs created during background removal to prevent memory leaks
   useEffect(() => {
@@ -1033,7 +1082,10 @@ function App() {
 
   const handleClearFiles = useCallback(() => {
     setFiles([]);
-    setThumbnails([]);
+    setActivePdfDoc(null);
+    setPageOrder([]);
+    setPreviewIndex(null);
+    setPdfDocError(null);
     setResizeDimsInput({ width: '', height: '' });
     setResizeSourceDims(null);
     clearProcessedOutput();
@@ -1818,7 +1870,10 @@ function App() {
             file={files[0]}
             onBack={() => {
               setFiles([]);
-              setThumbnails([]);
+              setActivePdfDoc(null);
+              setPageOrder([]);
+              setPreviewIndex(null);
+              setPdfDocError(null);
             }}
           />
         ) : (
@@ -2010,65 +2065,40 @@ function App() {
                       className="card p-6"
                     >
                       <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                          Page Preview
-                        </h3>
+                        <div className="flex items-center gap-2.5">
+                          <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                            Page Preview
+                          </h3>
+                          {pageOrder.length > 0 && (
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full tabular-nums">
+                              {pageOrder.length} {pageOrder.length === 1 ? 'page' : 'pages'}
+                            </span>
+                          )}
+                        </div>
                         {activeTool === 'organize' && organizeAction === 'reorder' && (
                           <p className="text-sm text-primary bg-primary/10 px-3 py-1.5 rounded-md flex items-center gap-2 font-medium">
                             <AlertCircle size={16} />
-                            You can also drag pages in page preview to organize in order
+                            Drag or use arrow buttons to reorder pages
                           </p>
                         )}
                       </div>
-                      {loadingThumbnails ? (
-                        <div className="flex flex-col items-center justify-center py-12 gap-3">
-                          <Loader2 className="animate-spin text-primary" size={32} />
-                          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Rendering pages…</p>
-                        </div>
-                      ) : thumbnails.length > 0 ? (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                          {thumbnails.map((thumb, index) => (
-                            <div
-                              key={thumb.pageNumber}
-                              draggable={activeTool === 'organize' && organizeAction === 'reorder'}
-                              onDragStart={(e) => handleDragStart(e, index)}
-                              onDragEnter={(e) => handleDragEnter(e, index)}
-                              onDragEnd={handleDragEnd}
-                              onDragOver={(e) => e.preventDefault()}
-                              className={cn(
-                                "group/thumb flex flex-col items-center gap-2 transition-all duration-200",
-                                activeTool === 'organize' && organizeAction === 'reorder' && "cursor-grab active:cursor-grabbing"
-                              )}
-                            >
-                              <div
-                                className="relative rounded-xl border-2 border-slate-100 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-sm hover:border-primary/40 hover:shadow-md transition-all duration-200 cursor-pointer group/overlay"
-                                onClick={() => setPreviewIndex(index)}
-                              >
-                                <img
-                                  src={thumb.dataUrl}
-                                  alt={`Page ${thumb.pageNumber}`}
-                                  className="w-full h-auto block"
-                                  loading="lazy"
-                                />
-                                <div className="absolute inset-0 bg-black/0 group-hover/overlay:bg-black/20 transition-colors flex items-center justify-center">
-                                  <Maximize2 className="text-white opacity-0 group-hover/overlay:opacity-100 transition-opacity drop-shadow-md" size={32} />
-                                </div>
-                              </div>
-                              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 group-hover/thumb:text-primary transition-colors">
-                                {thumb.pageNumber}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="text-sm text-slate-400 dark:text-slate-500 text-center py-8">No pages to preview.</p>
-                      )}
+                      <PdfThumbnailGrid
+                        pdfDoc={activePdfDoc}
+                        pageOrder={pageOrder}
+                        isLoadingDoc={loadingThumbnails}
+                        docError={pdfDocError}
+                        onRetry={() => setPdfLoadAttempt((n) => n + 1)}
+                        maxWidth={180}
+                        reorderable={activeTool === 'organize' && organizeAction === 'reorder'}
+                        onReorder={handleReorderPages}
+                        onSelectPage={(idx) => setPreviewIndex(idx)}
+                      />
                     </motion.div>
                   )}
 
                   {/* Page Preview Modal */}
                   <AnimatePresence>
-                    {previewIndex !== null && thumbnails[previewIndex] && (
+                    {previewIndex !== null && pageOrder[previewIndex] !== undefined && (
                       <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
@@ -2083,21 +2113,22 @@ function App() {
                         <div className="absolute top-4 sm:top-6 right-4 sm:right-6 flex items-center gap-2 sm:gap-3 z-10">
                           <button
                             onClick={(e) => { e.stopPropagation(); handleDownloadPreviewPdf(); }}
-                            className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 shadow transition-all text-xs sm:text-sm font-medium"
+                            className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 shadow transition-colors text-xs sm:text-sm font-medium"
                             title="Download PDF Page"
                           >
                             <Download size={16} /> <span className="hidden sm:inline">PDF</span>
                           </button>
                           <button
                             onClick={(e) => { e.stopPropagation(); handleDownloadPreviewPng(); }}
-                            className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow transition-all text-xs sm:text-sm font-medium"
-                            title="Download PNG Image"
+                            className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow transition-colors text-xs sm:text-sm font-medium"
+                            title="Download Page Image"
                           >
-                            <Download size={16} /> <span className="hidden sm:inline">PNG</span>
+                            <Download size={16} /> <span className="hidden sm:inline">Image</span>
                           </button>
                           <button
+                            aria-label="Close page preview"
                             onClick={(e) => { e.stopPropagation(); setPreviewIndex(null); }}
-                            className="p-2 text-white/70 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-all shadow border border-slate-700 ml-1 sm:ml-2"
+                            className="p-2 text-white/70 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors shadow border border-slate-700 ml-1 sm:ml-2"
                           >
                             <X size={20} />
                           </button>
@@ -2106,8 +2137,9 @@ function App() {
                         {/* Desktop Side Arrows */}
                         {previewIndex > 0 && (
                           <button
+                            aria-label="Previous page"
                             onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex - 1); }}
-                            className="hidden sm:flex absolute left-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-all z-10"
+                            className="hidden sm:flex absolute left-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-colors z-10"
                           >
                             <ChevronLeft size={32} />
                           </button>
@@ -2122,52 +2154,57 @@ function App() {
                         >
                           <div className="relative flex items-center justify-center min-h-[40vh] sm:min-h-[50vh] min-w-[50vw]">
                             {isLoadingPreview && !highResPreview && (
-                              <div className="absolute inset-0 flex items-center justify-center z-10 bg-slate-900/20 backdrop-blur-sm rounded-lg">
+                              <div className="absolute inset-0 flex items-center justify-center z-10 bg-slate-900/20 rounded-lg">
                                 <Loader2 className="animate-spin text-white" size={48} />
                               </div>
                             )}
-                            <img
-                              src={highResPreview || thumbnails[previewIndex].dataUrl}
-                              alt={`Page ${thumbnails[previewIndex].pageNumber}`}
-                              className={cn(
-                                "max-w-[90vw] max-h-[80vh] sm:max-h-[90vh] object-contain rounded-lg shadow-2xl bg-white transition-opacity duration-300",
-                                isLoadingPreview && !highResPreview ? "opacity-50 blur-sm" : "opacity-100"
-                              )}
-                            />
+                            {highResPreview && (
+                              <img
+                                src={highResPreview}
+                                alt={`Page ${pageOrder[previewIndex]}`}
+                                className={cn(
+                                  "max-w-[90vw] max-h-[80vh] sm:max-h-[90vh] object-contain rounded-lg shadow-2xl bg-white transition-opacity duration-200",
+                                  isLoadingPreview ? "opacity-60" : "opacity-100"
+                                )}
+                              />
+                            )}
                           </div>
 
                           {/* Desktop Page Number */}
                           <div className="hidden sm:block mt-6 px-6 py-2 bg-slate-800 rounded-full text-white font-medium text-sm border border-slate-700 shadow-lg">
-                            Page {thumbnails[previewIndex].pageNumber} of {thumbnails.length}
+                            Page {pageOrder[previewIndex]} of {pageOrder.length}
                           </div>
                         </motion.div>
 
                         {/* Mobile Bottom Navigation Bar */}
                         <div className="sm:hidden fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center justify-between w-[90vw] max-w-sm bg-slate-800/95 backdrop-blur px-4 py-2 rounded-full border border-slate-700 shadow-2xl z-20">
                           <button
+                            aria-label="Previous page"
                             onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex - 1); }}
                             disabled={previewIndex === 0}
-                            className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-all rounded-full hover:bg-white/10"
+                            className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-colors rounded-full hover:bg-white/10"
                           >
                             <ChevronLeft size={28} />
                           </button>
                           <div className="text-white font-medium text-sm">
-                            Page {thumbnails[previewIndex].pageNumber} of {thumbnails.length}
+                            Page {pageOrder[previewIndex]} of {pageOrder.length}
                           </div>
                           <button
+                            aria-label="Next page"
                             onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex + 1); }}
-                            disabled={previewIndex === thumbnails.length - 1}
-                            className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-all rounded-full hover:bg-white/10"
+                            disabled={previewIndex === pageOrder.length - 1}
+                            className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-colors rounded-full hover:bg-white/10"
                           >
                             <ChevronRight size={28} />
                           </button>
                         </div>
 
                         {/* Desktop Side Arrows */}
-                        {previewIndex < thumbnails.length - 1 && (
+                        {previewIndex < pageOrder.length - 1 && (
                           <button
+                            aria-label="Next page"
                             onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex + 1); }}
-                            className="hidden sm:flex absolute right-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-all z-10"
+                            className="hidden sm:flex absolute right-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-colors z-10"
                           >
                             <ChevronRight size={32} />
                           </button>
