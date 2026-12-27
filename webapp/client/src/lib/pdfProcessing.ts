@@ -713,10 +713,14 @@ export async function pdfToImages(file: File, onProgress?: (p: number) => void):
 
 function loadImage(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Failed to load image: ${file.name}`));
-    img.src = URL.createObjectURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Failed to load image: ${file.name}`));
+    };
+    img.src = objectUrl;
   });
 }
 
@@ -728,24 +732,28 @@ export async function compressImages(
 ): Promise<ConversionResult> {
   const compressOne = async (file: File): Promise<Blob> => {
     const img = await loadImage(file);
-    const width = Math.round(img.naturalWidth * scale);
-    const height = Math.round(img.naturalHeight * scale);
-
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Could not create canvas context.');
-    ctx.drawImage(img, 0, 0, width, height);
-    URL.revokeObjectURL(img.src);
+    try {
+      const width = Math.round(img.naturalWidth * scale);
+      const height = Math.round(img.naturalHeight * scale);
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Could not create canvas context.');
+      ctx.drawImage(img, 0, 0, width, height);
 
-    return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Failed to compress image.'))),
-        'image/jpeg',
-        quality
-      );
-    });
+      return await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Failed to compress image.'))),
+          'image/jpeg',
+          quality
+        );
+      });
+    } finally {
+      URL.revokeObjectURL(img.src);
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   };
 
   if (files.length === 1) {

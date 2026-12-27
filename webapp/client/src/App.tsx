@@ -692,6 +692,17 @@ function App() {
   // Markdown conversion state
   const [markdownResult, setMarkdownResult] = useState<MarkdownResult | null>(null);
 
+  const downloadTextBlob = useCallback((content: string, mimeType: string, filename: string) => {
+    const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
+
   // Thumbnail state
   const [thumbnails, setThumbnails] = useState<PageThumbnail[]>([]);
   const [loadingThumbnails, setLoadingThumbnails] = useState(false);
@@ -892,9 +903,16 @@ function App() {
     const targetFile = files[0];
     let cancelled = false;
     const objectUrl = URL.createObjectURL(targetFile);
+    let revoked = false;
+    const revoke = () => {
+      if (!revoked) {
+        revoked = true;
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
     const img = new window.Image();
     img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
+      revoke();
       if (cancelled) return;
       const width = Math.max(1, img.naturalWidth || img.width || 1);
       const height = Math.max(1, img.naturalHeight || img.height || 1);
@@ -915,11 +933,12 @@ function App() {
       });
     };
     img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
+      revoke();
     };
     img.src = objectUrl;
     return () => {
       cancelled = true;
+      revoke();
     };
   }, [activeTool, files]);
 
@@ -2511,22 +2530,22 @@ function App() {
 
                         {/* Downloads */}
                         <div className="flex flex-col gap-3 mt-2">
-                          <a
-                            href={URL.createObjectURL(new Blob([ocrTextResult.text], { type: 'text/plain' }))}
-                            download="PDFQuill_extracted_text.txt"
+                          <button
+                            type="button"
+                            onClick={() => downloadTextBlob(ocrTextResult.text, 'text/plain', 'PDFQuill_extracted_text.txt')}
                             className="w-full btn bg-violet-600 text-white hover:bg-violet-700 px-6 py-3 text-sm shadow-lg shadow-violet-600/20 flex items-center justify-center gap-2"
                           >
                             <Download size={18} /> Download as .txt
-                          </a>
+                          </button>
 
                           {ocrTextResult.csv && (
-                            <a
-                              href={URL.createObjectURL(new Blob([ocrTextResult.csv], { type: 'text/csv' }))}
-                              download="PDFQuill_extracted_tables.csv"
+                            <button
+                              type="button"
+                              onClick={() => downloadTextBlob(ocrTextResult.csv, 'text/csv', 'PDFQuill_extracted_tables.csv')}
                               className="w-full btn bg-emerald-600 text-white hover:bg-emerald-700 px-6 py-3 text-sm shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2"
                             >
                               <Download size={18} /> Download Tables as .csv
-                            </a>
+                            </button>
                           )}
                         </div>
                       </motion.div>
@@ -2572,13 +2591,13 @@ function App() {
 
                         {/* Download */}
                         <div className="flex flex-col gap-3 mt-2">
-                          <a
-                            href={URL.createObjectURL(new Blob([markdownResult.text], { type: 'text/markdown' }))}
-                            download="PDFQuill_converted.md"
+                          <button
+                            type="button"
+                            onClick={() => downloadTextBlob(markdownResult.text, 'text/markdown', 'PDFQuill_converted.md')}
                             className="w-full btn bg-cyan-600 text-white hover:bg-cyan-700 px-6 py-3 text-sm shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2"
                           >
                             <Download size={18} /> Download as .md
-                          </a>
+                          </button>
                         </div>
                       </motion.div>
                     )}
