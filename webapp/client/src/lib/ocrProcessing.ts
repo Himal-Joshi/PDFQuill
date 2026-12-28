@@ -4,37 +4,11 @@ import Tesseract from 'tesseract.js';
 import jsQR from 'jsqr';
 
 import { isNative } from './platform';
+import { configurePdfJsWorker } from './pdfjsSetup';
 
-// Ensure worker is configured for pdfjs-dist
-if (isNative()) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/local-assets/pdfjs/pdf.worker.min.mjs';
-} else {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-}
+configurePdfJsWorker(pdfjsLib);
 
-/** Supported OCR languages with display names */
-export const OCR_LANGUAGES: { code: string; label: string }[] = [
-  { code: 'eng', label: 'English' },
-  { code: 'spa', label: 'Spanish' },
-  { code: 'fra', label: 'French' },
-  { code: 'deu', label: 'German' },
-  { code: 'ita', label: 'Italian' },
-  { code: 'por', label: 'Portuguese' },
-  { code: 'nep', label: 'Nepali' },
-  { code: 'hin', label: 'Hindi' },
-  { code: 'chi_sim', label: 'Chinese (Simplified)' },
-  { code: 'chi_tra', label: 'Chinese (Traditional)' },
-  { code: 'jpn', label: 'Japanese' },
-  { code: 'kor', label: 'Korean' },
-  { code: 'ara', label: 'Arabic' },
-  { code: 'rus', label: 'Russian' },
-  { code: 'tha', label: 'Thai' },
-  { code: 'vie', label: 'Vietnamese' },
-  { code: 'pol', label: 'Polish' },
-  { code: 'tur', label: 'Turkish' },
-  { code: 'nld', label: 'Dutch' },
-  { code: 'swe', label: 'Swedish' },
-];
+export { OCR_LANGUAGES } from './ocrLanguages';
 
 export type OcrProgress = {
   phase: 'rendering' | 'recognizing' | 'building';

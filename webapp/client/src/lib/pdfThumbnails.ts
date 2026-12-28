@@ -1,16 +1,16 @@
 /**
- * PDF page thumbnail generator using pdfjs-dist.
+ * PDF page thumbnail & image renderer using pdfjs-dist.
  *
- * Renders each page of a PDF to a small JPEG data URL for preview purposes.
+ * - Caches one parsed PDFDocumentProxy per File and calls destroy() when released.
+ * - Renders pages incrementally via canvas.toBlob() object URLs (no base64 retention).
+ * - Releases canvas backing stores and supports AbortSignal cancellation.
  */
 
 import * as pdfjsLib from 'pdfjs-dist';
-import { isNative } from './platform';
+import { configurePdfJsWorker } from './pdfjsSetup';
+import { createPdfDocCache } from './pdfDocCache';
 
-// Use local bundled worker in native desktop builds, matching CDN worker on web
-pdfjsLib.GlobalWorkerOptions.workerSrc = isNative()
-  ? '/local-assets/pdfjs/pdf.worker.min.mjs'
-  : `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+configurePdfJsWorker(pdfjsLib);
 
 export interface FirstPagePreview {
   dataUrl: string;
@@ -22,8 +22,8 @@ export interface FirstPagePreview {
 const firstPageCache = new WeakMap<File, Promise<FirstPagePreview>>();
 
 /**
- * Render only page 1 of a PDF plus its page count. Cached per File object
- * so reordering rows in Merge never re-parses or flickers.
+ * Render only page 1 of a PDF plus its page count using the shared cached doc pool.
+ * Cached per File object so reordering rows in Merge never re-parses or flickers.
  */
 export function getFirstPagePreview(
   file: File,
@@ -33,34 +33,18 @@ export function getFirstPagePreview(
   if (cached) return cached;
 
   const task = (async () => {
-    const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+    const pdf = await acquirePdfDocument(file);
     try {
-      const pdf = await loadingTask.promise;
       const pageCount = pdf.numPages;
-      const page = await pdf.getPage(1);
-      const unscaledViewport = page.getViewport({ scale: 1 });
-      const scale = maxWidth / unscaledViewport.width;
-      const viewport = page.getViewport({ scale });
-
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(viewport.width));
-      canvas.height = Math.max(1, Math.round(viewport.height));
-
-      const context = canvas.getContext('2d');
-      if (!context) {
-        throw new Error('Could not initialize canvas for PDF preview.');
-      }
-
-      await page.render({ canvasContext: context, viewport, canvas }).promise;
+      const result = await renderPageToObjectUrl(pdf, 1, maxWidth, 0.72);
       return {
-        dataUrl: canvas.toDataURL('image/jpeg', 0.72),
+        dataUrl: result.url,
         pageCount,
-        width: unscaledViewport.width,
-        height: unscaledViewport.height,
+        width: result.width,
+        height: result.height,
       };
     } finally {
-      await loadingTask.destroy();
+      await releasePdfDocument(file);
     }
   })();
 
@@ -72,105 +56,221 @@ export function getFirstPagePreview(
 export interface PageThumbnail {
   /** 1-based page number */
   pageNumber: number;
-  /** JPEG data URL of the rendered page */
-  dataUrl: string;
+  /** Object URL (blob:) of the rendered JPEG thumbnail — revoke when no longer needed */
+  url: string;
   /** Original page width in PDF units */
   width: number;
   /** Original page height in PDF units */
   height: number;
 }
 
-/**
- * Generate thumbnail images for every page of a PDF file.
- *
- * @param file - The PDF File object to render
- * @param maxWidth - Maximum pixel width for each thumbnail (default 200)
- * @returns Array of PageThumbnail objects
- */
-export async function generateThumbnails(
-  file: File,
-  maxWidth = 200,
-): Promise<PageThumbnail[]> {
-  const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
-  const thumbnails: PageThumbnail[] = [];
-
-  try {
-    const pdf = await loadingTask.promise;
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const unscaledViewport = page.getViewport({ scale: 1 });
-
-      // Scale so that the width fits within maxWidth
-      const scale = maxWidth / unscaledViewport.width;
-      const viewport = page.getViewport({ scale });
-
-      const canvas = document.createElement('canvas');
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-
-      const context = canvas.getContext('2d');
-      if (!context) continue;
-
-      await page.render({ canvasContext: context, viewport, canvas }).promise;
-
-      thumbnails.push({
-        pageNumber: i,
-        dataUrl: canvas.toDataURL('image/jpeg', 0.7),
-        width: unscaledViewport.width,
-        height: unscaledViewport.height,
-      });
-    }
-  } finally {
-    await loadingTask.destroy();
-  }
-
-  return thumbnails;
+export interface GenerateThumbnailsOptions {
+  /** Subset of 1-based page numbers to render (defaults to all pages) */
+  pages?: number[];
+  /** Abort signal to cancel pending/active renders */
+  signal?: AbortSignal;
+  /** Called immediately as each thumbnail finishes rendering */
+  onPage?: (thumb: PageThumbnail) => void;
 }
 
-/**
- * Generate a high-resolution image for a specific page of a PDF.
- */
-export async function getPageImage(
-  file: File,
-  pageNumber: number,
-  maxWidth = 1600
-): Promise<string> {
+const pdfDocCache = createPdfDocCache<pdfjsLib.PDFDocumentProxy>(async (file: File) => {
   const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
-  try {
-    const pdf = await loadingTask.promise;
-    const page = await pdf.getPage(pageNumber);
-    const unscaledViewport = page.getViewport({ scale: 1 });
+  return pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+});
 
-    const scale = maxWidth / unscaledViewport.width;
+export function acquirePdfDocument(file: File): Promise<pdfjsLib.PDFDocumentProxy> {
+  return pdfDocCache.acquire(file);
+}
+
+export function releasePdfDocument(file: File): Promise<void> {
+  return pdfDocCache.release(file);
+}
+
+export function releaseAllCachedPdfDocuments(): Promise<void> {
+  return pdfDocCache.releaseAll();
+}
+
+export function revokeThumbnailUrl(url: string | null | undefined): void {
+  if (url && url.startsWith('blob:')) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function createAbortError(): DOMException {
+  return new DOMException('Render cancelled', 'AbortError');
+}
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
+
+function canvasToObjectUrl(canvas: HTMLCanvasElement, quality: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          reject(new Error('Failed to encode canvas to JPEG blob'));
+          return;
+        }
+        resolve(URL.createObjectURL(blob));
+      },
+      'image/jpeg',
+      quality,
+    );
+  });
+}
+
+async function renderPageToObjectUrl(
+  pdf: pdfjsLib.PDFDocumentProxy,
+  pageNumber: number,
+  maxWidth: number,
+  quality: number,
+  signal?: AbortSignal,
+): Promise<{ url: string; width: number; height: number }> {
+  if (signal?.aborted) throw createAbortError();
+
+  const page = await pdf.getPage(pageNumber);
+  const canvas = document.createElement('canvas');
+  let renderTask: pdfjsLib.RenderTask | null = null;
+  const onAbort = () => {
+    try {
+      renderTask?.cancel();
+    } catch {
+      // Ignore cancel race
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    if (signal?.aborted) throw createAbortError();
+
+    const unscaledViewport = page.getViewport({ scale: 1 });
+    const scale = maxWidth / Math.max(1, unscaledViewport.width);
     const viewport = page.getViewport({ scale });
 
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
 
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Failed to get 2d context');
 
-    await page.render({ canvasContext: context, viewport, canvas }).promise;
+    renderTask = page.render({ canvasContext: context, viewport, canvas });
+    await renderTask.promise;
 
-    return canvas.toDataURL('image/jpeg', 0.9);
+    if (signal?.aborted) throw createAbortError();
+
+    const url = await canvasToObjectUrl(canvas, quality);
+    if (signal?.aborted) {
+      revokeThumbnailUrl(url);
+      throw createAbortError();
+    }
+
+    return {
+      url,
+      width: unscaledViewport.width,
+      height: unscaledViewport.height,
+    };
   } finally {
-    await loadingTask.destroy();
+    signal?.removeEventListener('abort', onAbort);
+    releaseCanvas(canvas);
+    try {
+      page.cleanup();
+    } catch {
+      // Ignore cleanup errors on destroyed docs
+    }
   }
 }
 
 /**
- * Get the total page count of a PDF without rendering.
+ * Render a single thumbnail from an already-loaded PDFDocumentProxy.
+ */
+export async function renderPageThumbnail(
+  pdf: pdfjsLib.PDFDocumentProxy,
+  pageNumber: number,
+  maxWidth = 180,
+  signal?: AbortSignal,
+): Promise<PageThumbnail> {
+  const result = await renderPageToObjectUrl(pdf, pageNumber, maxWidth, 0.7, signal);
+  return { pageNumber, ...result };
+}
+
+/**
+ * Generate thumbnails incrementally using the cached document for `file`.
+ * Callers must revoke returned object URLs via `revokeThumbnailUrl`.
+ */
+export async function generateThumbnails(
+  file: File,
+  maxWidth = 200,
+  options: GenerateThumbnailsOptions = {},
+): Promise<PageThumbnail[]> {
+  const { pages, signal, onPage } = options;
+  const pdf = await acquirePdfDocument(file);
+  const thumbnails: PageThumbnail[] = [];
+
+  try {
+    const targetPages =
+      pages ?? Array.from({ length: pdf.numPages }, (_, index) => index + 1);
+
+    for (let i = 0; i < targetPages.length; i += 1) {
+      if (signal?.aborted) {
+        thumbnails.forEach((t) => revokeThumbnailUrl(t.url));
+        throw createAbortError();
+      }
+
+      const thumb = await renderPageThumbnail(pdf, targetPages[i], maxWidth, signal);
+      thumbnails.push(thumb);
+      onPage?.(thumb);
+
+      if (i + 1 < targetPages.length) {
+        await yieldToMain();
+      }
+    }
+
+    return thumbnails;
+  } catch (err) {
+    if (signal?.aborted) {
+      thumbnails.forEach((t) => revokeThumbnailUrl(t.url));
+    }
+    throw err;
+  } finally {
+    await releasePdfDocument(file);
+  }
+}
+
+/**
+ * Render a high-resolution JPEG object URL for a specific page using the cached document.
+ * Caller is responsible for calling `revokeThumbnailUrl(url)`.
+ */
+export async function getPageImage(
+  file: File,
+  pageNumber: number,
+  maxWidth = 1600,
+  signal?: AbortSignal,
+): Promise<string> {
+  const pdf = await acquirePdfDocument(file);
+  try {
+    const result = await renderPageToObjectUrl(pdf, pageNumber, maxWidth, 0.9, signal);
+    return result.url;
+  } finally {
+    await releasePdfDocument(file);
+  }
+}
+
+/**
+ * Get the total page count of a PDF using the cached document without rendering.
  */
 export async function getPageCount(file: File): Promise<number> {
-  const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+  const pdf = await acquirePdfDocument(file);
   try {
-    const pdf = await loadingTask.promise;
     return pdf.numPages;
   } finally {
-    await loadingTask.destroy();
+    await releasePdfDocument(file);
   }
 }

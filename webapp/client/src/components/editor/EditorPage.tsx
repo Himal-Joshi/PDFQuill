@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useCallback, type MouseEvent, type PointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, useCallback, type MouseEvent, type PointerEvent } from 'react';
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import type { EditorElement, TextElement, ImageElement, StampElement, ShapeElement, DrawingElement, EditorToolMode, FontChoice, ShapeType } from './types.ts';
 import { TextElementOverlay } from './TextElementOverlay.tsx';
 import { ImageElementOverlay } from './ImageElementOverlay.tsx';
@@ -7,10 +8,10 @@ import { ShapeElementOverlay } from './ShapeElementOverlay.tsx';
 import { DrawingElementOverlay } from './DrawingElementOverlay.tsx';
 
 interface EditorPageProps {
-  pdfDoc: any;
+  pdfDoc: PDFDocumentProxy;
   pageIndex: number; // 0-based
   zoom: number;
-  elements: EditorElement[];
+  pageElements: EditorElement[];
   activeTool: EditorToolMode;
   selectedElementId: string | null;
 
@@ -38,11 +39,11 @@ interface EditorPageProps {
   onCanvasSizeChange: (pageIndex: number, width: number, height: number) => void;
 }
 
-export function EditorPage({
+export const EditorPage = memo(function EditorPage({
   pdfDoc,
   pageIndex,
   zoom,
-  elements,
+  pageElements,
   activeTool,
   selectedElementId,
 
@@ -75,7 +76,8 @@ export function EditorPage({
   const [pageSize, setPageSize] = useState<{ width: number; height: number }>({ width: 600, height: 800 });
   const [isLoading, setIsLoading] = useState(true);
   const [isNearViewport, setIsNearViewport] = useState(false);
-  const renderTaskRef = useRef<any>(null);
+  const renderTaskRef = useRef<RenderTask | null>(null);
+  const pageRef = useRef<PDFPageProxy | null>(null);
 
   // Freehand drawing state
   const isDrawingRef = useRef(false);
@@ -83,7 +85,7 @@ export function EditorPage({
 
   const baseScale = 1.25 * zoom;
 
-  // Intersection observer to only render pages when in or near viewport
+  // Intersection observer to render pages only near viewport and release offscreen canvases
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -91,32 +93,55 @@ export function EditorPage({
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (entry.isIntersecting) {
-          setIsNearViewport(true);
-        }
+        setIsNearViewport(entry.isIntersecting);
       },
-      { rootMargin: '400px' }
+      { rootMargin: '600px' }
     );
 
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  // Render the PDF page to background canvas
+  // Render the PDF page when near viewport; release canvas backing stores when scrolled away
   const renderPage = useCallback(async () => {
-    if (!pdfDoc || !isNearViewport) return;
+    const canvas = canvasRef.current;
+    const drawCanvas = drawingCanvasRef.current;
+    if (!pdfDoc || !isNearViewport) {
+      if (renderTaskRef.current) {
+        renderTaskRef.current.cancel();
+        renderTaskRef.current = null;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (drawCanvas) {
+        drawCanvas.width = 0;
+        drawCanvas.height = 0;
+      }
+      if (pageRef.current) {
+        try {
+          pageRef.current.cleanup();
+        } catch {
+          // Ignore cleanup errors on destroyed docs
+        }
+        pageRef.current = null;
+      }
+      return;
+    }
+
     setIsLoading(true);
 
     try {
       const page = await pdfDoc.getPage(pageIndex + 1);
-      const canvas = canvasRef.current;
+      pageRef.current = page;
       if (!canvas) return;
 
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
       }
 
-      const dpr = window.devicePixelRatio || 2;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const unscaledViewport = page.getViewport({ scale: 1 });
       const currentScale = 1.25 * zoom;
       const viewport = page.getViewport({ scale: currentScale * dpr });
@@ -124,15 +149,14 @@ export function EditorPage({
       const displayWidth = unscaledViewport.width * currentScale;
       const displayHeight = unscaledViewport.height * currentScale;
 
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
       canvas.style.width = `${displayWidth}px`;
       canvas.style.height = `${displayHeight}px`;
 
-      // Match drawing canvas size
-      if (drawingCanvasRef.current) {
-        drawingCanvasRef.current.width = displayWidth;
-        drawingCanvasRef.current.height = displayHeight;
+      if (drawCanvas) {
+        drawCanvas.width = Math.max(1, Math.round(displayWidth));
+        drawCanvas.height = Math.max(1, Math.round(displayHeight));
       }
 
       setPageSize({ width: displayWidth, height: displayHeight });
@@ -141,31 +165,38 @@ export function EditorPage({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const renderContext = {
-        canvasContext: ctx,
-        viewport,
-        canvas,
-      };
-
-      const task = page.render(renderContext);
+      const task = page.render({ canvasContext: ctx, viewport, canvas });
       renderTaskRef.current = task;
       await task.promise;
+      if (renderTaskRef.current === task) renderTaskRef.current = null;
       setIsLoading(false);
-    } catch (err: any) {
-      if (err?.name !== 'RenderingCancelledException') {
+    } catch (err: unknown) {
+      const name = typeof err === 'object' && err !== null && 'name' in err ? String((err as { name: string }).name) : '';
+      if (name !== 'RenderingCancelledException') {
         console.error(`Error rendering PDF page ${pageIndex + 1}:`, err);
       }
     }
   }, [pdfDoc, pageIndex, zoom, isNearViewport, onCanvasSizeChange]);
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    const drawCanvas = drawingCanvasRef.current;
     renderPage();
     return () => {
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
+        renderTaskRef.current = null;
+      }
+      if (canvas && !isNearViewport) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (drawCanvas && !isNearViewport) {
+        drawCanvas.width = 0;
+        drawCanvas.height = 0;
       }
     };
-  }, [renderPage]);
+  }, [renderPage, isNearViewport]);
 
   // Pointer event handlers for active freehand drawing on canvas
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -202,12 +233,16 @@ export function EditorPage({
     const clickX = (e.clientX - rect.left) / baseScale;
     const clickY = (e.clientY - rect.top) / baseScale;
 
-    currentDrawPointsRef.current.push({ x: clickX, y: clickY });
+    const pts = currentDrawPointsRef.current;
+    const prev = pts[pts.length - 1];
+    pts.push({ x: clickX, y: clickY });
 
     const drawCanvas = drawingCanvasRef.current;
-    if (drawCanvas) {
+    if (drawCanvas && prev) {
       const ctx = drawCanvas.getContext('2d');
       if (ctx) {
+        ctx.beginPath();
+        ctx.moveTo(prev.x * baseScale, prev.y * baseScale);
         ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
         ctx.stroke();
       }
@@ -372,8 +407,6 @@ export function EditorPage({
     }
   };
 
-  const pageElements = elements.filter((el) => el.pageIndex === pageIndex);
-
   return (
     <div
       ref={containerRef}
@@ -408,9 +441,9 @@ export function EditorPage({
       />
 
       {/* Loading Overlay */}
-      {isLoading && (
-        <div className="absolute inset-0 bg-white/70 dark:bg-slate-900/70 flex items-center justify-center backdrop-blur-[1px]">
-          <div className="w-8 h-8 border-3 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+      {isLoading && isNearViewport && (
+        <div className="absolute inset-0 bg-white/70 dark:bg-slate-900/70 flex items-center justify-center">
+          <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin motion-reduce:animate-none" />
         </div>
       )}
 
@@ -496,4 +529,4 @@ export function EditorPage({
         })}
     </div>
   );
-}
+});

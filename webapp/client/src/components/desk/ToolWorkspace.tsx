@@ -863,7 +863,7 @@ export function ToolWorkspace({
                           className="relative aspect-[3/4] w-full overflow-hidden rounded-[2px] border border-[var(--paper-edge)] bg-[var(--paper)] shadow-[var(--shadow-paper)] transition-shadow hover:shadow-[var(--shadow-paper-lifted)]"
                         >
                           <img
-                            src={thumb.dataUrl}
+                            src={thumb.url}
                             alt=""
                             className="h-full w-full object-contain"
                           />
@@ -1158,7 +1158,7 @@ export function ToolWorkspace({
         {activePreviewThumb && (
           <div className="overflow-hidden rounded-[var(--radius-paper)] border border-[var(--paper-edge)] bg-[var(--desk-sunk)]">
             <img
-              src={highResPreview || activePreviewThumb.dataUrl}
+              src={highResPreview || activePreviewThumb.url}
               alt={`Preview of page ${activePreviewThumb.pageNumber}`}
               className="mx-auto max-h-[60dvh] w-auto object-contain"
             />
