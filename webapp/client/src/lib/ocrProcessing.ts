@@ -8,29 +8,7 @@ import { configurePdfJsWorker } from './pdfjsSetup';
 
 configurePdfJsWorker(pdfjsLib);
 
-/** Supported OCR languages with display names */
-export const OCR_LANGUAGES: { code: string; label: string }[] = [
-  { code: 'eng', label: 'English' },
-  { code: 'spa', label: 'Spanish' },
-  { code: 'fra', label: 'French' },
-  { code: 'deu', label: 'German' },
-  { code: 'ita', label: 'Italian' },
-  { code: 'por', label: 'Portuguese' },
-  { code: 'nep', label: 'Nepali' },
-  { code: 'hin', label: 'Hindi' },
-  { code: 'chi_sim', label: 'Chinese (Simplified)' },
-  { code: 'chi_tra', label: 'Chinese (Traditional)' },
-  { code: 'jpn', label: 'Japanese' },
-  { code: 'kor', label: 'Korean' },
-  { code: 'ara', label: 'Arabic' },
-  { code: 'rus', label: 'Russian' },
-  { code: 'tha', label: 'Thai' },
-  { code: 'vie', label: 'Vietnamese' },
-  { code: 'pol', label: 'Polish' },
-  { code: 'tur', label: 'Turkish' },
-  { code: 'nld', label: 'Dutch' },
-  { code: 'swe', label: 'Swedish' },
-];
+export { OCR_LANGUAGES } from './ocrLanguages';
 
 export type OcrProgress = {
   phase: 'rendering' | 'recognizing' | 'building';

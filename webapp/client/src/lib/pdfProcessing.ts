@@ -1,6 +1,5 @@
 import type * as PdfjsTypes from 'pdfjs-dist';
-import { createBrowserQpdfRunner } from 'qpdf-run';
-import type { PdfProgressInfo } from './pdfWorkerCore.ts';
+import type { PdfProgressInfo } from './pdfHelpers.ts';
 import {
   runMergePdfs,
   runSplitPdf,
@@ -21,9 +20,9 @@ import {
   shouldRasterizePage,
   type CompressionCandidate,
   type CompressionMethod,
-} from './pdfWorkerCore.ts';
+} from './pdfHelpers.ts';
 
-export type { PdfProgressInfo } from './pdfWorkerCore.ts';
+export type { PdfProgressInfo } from './pdfHelpers.ts';
 export type PdfProgressHandler = (percent: number, info?: PdfProgressInfo) => void;
 
 type RenderCanvas = OffscreenCanvas | HTMLCanvasElement;
@@ -272,13 +271,14 @@ async function tryQpdfLosslessOptimize(
   throwIfAborted(signal);
   if (typeof Worker === 'undefined') return null;
 
-  let runner: Awaited<ReturnType<typeof createBrowserQpdfRunner>> | null = null;
+  let runner: Awaited<ReturnType<typeof import('qpdf-run').createBrowserQpdfRunner>> | null = null;
   const onAbort = () => {
     void runner?.destroy().catch(() => {});
   };
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    const { createBrowserQpdfRunner } = await import('qpdf-run');
     runner = await createBrowserQpdfRunner({ timeoutMs: 120000 });
     throwIfAborted(signal);
     const result = await runner.runOne({
@@ -999,6 +999,7 @@ export async function flattenPdf(
 }
 
 export async function protectPdf(file: File, password: string): Promise<string> {
+  const { createBrowserQpdfRunner } = await import('qpdf-run');
   const runner = await createBrowserQpdfRunner();
   try {
     const inputBytes = await fileToUint8Array(file);
@@ -1014,6 +1015,7 @@ export async function protectPdf(file: File, password: string): Promise<string> 
 }
 
 export async function unlockPdf(file: File, password: string): Promise<string> {
+  const { createBrowserQpdfRunner } = await import('qpdf-run');
   const runner = await createBrowserQpdfRunner();
   try {
     const inputBytes = await fileToUint8Array(file);

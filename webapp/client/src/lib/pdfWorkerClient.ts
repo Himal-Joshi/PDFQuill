@@ -1,23 +1,16 @@
-import {
-  mergePdfBuffers,
-  splitPdfBuffer,
-  buildColorSplitBuffers,
-  rotatePdfBuffer,
-  watermarkPdfBuffer,
-  addPageNumbersBuffer,
-  organizePdfBuffer,
-  assembleImagesToPdfBuffer,
-  zipEntriesToBuffer,
-  replacePagesWithJpegsBuffer,
-  analyzeRgbaColorRatio,
-  type PdfProgressInfo,
-  type EmbeddedPageImage,
-  type SelectiveRasterReplacement,
+import type {
+  PdfProgressInfo,
+  EmbeddedPageImage,
+  SelectiveRasterReplacement,
 } from './pdfWorkerCore.ts';
 import type { PdfWorkerRequest, PdfWorkerResponse } from './pdfWorker.ts';
 
 function canUseWorker(): boolean {
   return typeof Worker !== 'undefined' && typeof window !== 'undefined';
+}
+
+async function loadCoreFallback() {
+  return import('./pdfWorkerCore.ts');
 }
 
 function getTransferables(req: PdfWorkerRequest): Transferable[] {
@@ -106,7 +99,7 @@ export async function runMergePdfs(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return mergePdfBuffers(buffers, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).mergePdfBuffers(buffers, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'merge', buffers },
     onProgress,
@@ -122,7 +115,7 @@ export async function runSplitPdf(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return splitPdfBuffer(buffer, mode, pageRange, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).splitPdfBuffer(buffer, mode, pageRange, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'split', buffer, mode, pageRange },
     onProgress,
@@ -138,7 +131,7 @@ export async function runBuildColorSplit(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<{ name: string; buffer: ArrayBuffer }[]> {
-  if (!canUseWorker()) return buildColorSplitBuffers(buffer, colorPages, bwPages, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).buildColorSplitBuffers(buffer, colorPages, bwPages, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-named-buffers' }>>(
     { type: 'split-color-build', buffer, colorPages, bwPages },
     onProgress,
@@ -155,7 +148,7 @@ export async function runRotatePdf(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return rotatePdfBuffer(buffer, rotation, mode, pageRange, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).rotatePdfBuffer(buffer, rotation, mode, pageRange, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'rotate', buffer, rotation, mode, pageRange },
     onProgress,
@@ -173,7 +166,7 @@ export async function runWatermarkPdf(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return watermarkPdfBuffer(buffer, mode, text, imageBuffer, imageType, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).watermarkPdfBuffer(buffer, mode, text, imageBuffer, imageType, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'watermark', buffer, mode, text, imageBuffer, imageType },
     onProgress,
@@ -187,7 +180,7 @@ export async function runAddPageNumbers(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return addPageNumbersBuffer(buffer, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).addPageNumbersBuffer(buffer, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'page-numbers', buffer },
     onProgress,
@@ -203,7 +196,7 @@ export async function runOrganizePdf(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return organizePdfBuffer(buffer, action, sequence, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).organizePdfBuffer(buffer, action, sequence, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'organize', buffer, action, sequence },
     onProgress,
@@ -218,7 +211,7 @@ export async function runAssembleImagesToPdf(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return assembleImagesToPdfBuffer(images, useObjectStreams, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).assembleImagesToPdfBuffer(images, useObjectStreams, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'assemble-images', images, useObjectStreams },
     onProgress,
@@ -232,7 +225,7 @@ export async function runZipEntries(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return zipEntriesToBuffer(entries, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).zipEntriesToBuffer(entries, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'zip-entries', entries },
     onProgress,
@@ -247,7 +240,7 @@ export async function runReplacePagesWithJpegs(
   onProgress?: (info: PdfProgressInfo) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  if (!canUseWorker()) return replacePagesWithJpegsBuffer(sourceBuffer, replacements, onProgress, signal);
+  if (!canUseWorker()) return (await loadCoreFallback()).replacePagesWithJpegsBuffer(sourceBuffer, replacements, onProgress, signal);
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-buffer' }>>(
     { type: 'replace-pages', sourceBuffer, replacements },
     onProgress,
@@ -261,7 +254,7 @@ export async function runAnalyzeColorRatio(
   threshold = 15,
   signal?: AbortSignal,
 ): Promise<number> {
-  if (!canUseWorker()) return analyzeRgbaColorRatio(rgba, threshold);
+  if (!canUseWorker()) return (await loadCoreFallback()).analyzeRgbaColorRatio(rgba, threshold);
   const copy = rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength) as ArrayBuffer;
   const res = await runWorkerTask<Extract<PdfWorkerResponse, { type: 'result-number' }>>(
     { type: 'analyze-color', rgbaBuffer: copy, threshold },

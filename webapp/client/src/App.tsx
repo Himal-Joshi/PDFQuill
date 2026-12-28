@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useCallback, useRef, type ChangeEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, useState, useEffect, useCallback, useRef, type ChangeEvent, type ReactNode } from 'react';
 // axios removed
 import {
   AlertCircle,
@@ -49,62 +49,60 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { PDFDocument } from 'pdf-lib';
-import {
-  mergePdfs,
-  splitPdf,
-  compressPdfWithInfo,
-  compressPdfToTargetSize,
-  rotatePdf,
-  watermarkPdf,
-  addPageNumbers,
-  organizePdf,
-  imagesToPdf,
-  pdfToImages,
-  compressImages,
-  flattenPdf,
-  protectPdf,
-  unlockPdf,
-  type ConversionResult,
-  type TargetCompressionResult,
-} from './lib/pdfProcessing';
-import {
-  removeBackground,
-  svgToPng,
-  convertImageFormat,
-  compressImagesToTargetSize,
-  resizeImages,
-  type ImageRemovalPreview,
-  type ImageRemovalResult,
-  type ImageOutputFormat,
+import type { ConversionResult, TargetCompressionResult } from './lib/pdfProcessing';
+import type {
+  ImageRemovalPreview,
+  ImageRemovalResult,
+  ImageOutputFormat,
 } from './lib/imageProcessing';
 import {
   computeResizeDimensions,
   pixelsToPhysical,
   type PhysicalUnit,
 } from './lib/imageToolsMath';
-import { ocrMakeSearchable, ocrExtractText, OCR_LANGUAGES, type OcrProgress, type OcrTextResult } from './lib/ocrProcessing';
-import html2pdf from 'html2pdf.js';
+import { OCR_LANGUAGES } from './lib/ocrLanguages';
+import type { OcrProgress, OcrTextResult } from './lib/ocrProcessing';
 import { pdfToMarkdown, type MarkdownResult } from './lib/pdfToMdProcessing';
 import { auth, googleProvider } from './lib/firebase';
 import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
 import { isNative } from './lib/platform';
-import { PdfEditor } from './components/editor/PdfEditor';
 import { SortableFileQueue } from './components/image-tools/SortableFileQueue';
 import { TargetSizeControl, CompressionStatsBanner } from './components/image-tools/TargetSizeControl';
-import { ImageMergeWorkspace } from './components/image-tools/ImageMergeWorkspace';
-import { PassportPhotoWorkspace } from './components/image-tools/PassportPhotoWorkspace';
-import { ImageCropWorkspace } from './components/image-tools/ImageCropWorkspace';
-import { SignatureMakerWorkspace } from './components/image-tools/SignatureMakerWorkspace';
-
-import {
-  acquirePdfDocument,
-  releasePdfDocument,
-  getPageImage,
-  revokeThumbnailUrl,
-} from './lib/pdfThumbnails';
-import { PdfThumbnailGrid } from './components/pdf/PdfThumbnailGrid';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+
+const PdfEditor = lazy(() =>
+  import('./components/editor/PdfEditor').then((m) => ({ default: m.PdfEditor })),
+);
+const ImageMergeWorkspace = lazy(() =>
+  import('./components/image-tools/ImageMergeWorkspace').then((m) => ({ default: m.ImageMergeWorkspace })),
+);
+const PassportPhotoWorkspace = lazy(() =>
+  import('./components/image-tools/PassportPhotoWorkspace').then((m) => ({ default: m.PassportPhotoWorkspace })),
+);
+const ImageCropWorkspace = lazy(() =>
+  import('./components/image-tools/ImageCropWorkspace').then((m) => ({ default: m.ImageCropWorkspace })),
+);
+const SignatureMakerWorkspace = lazy(() =>
+  import('./components/image-tools/SignatureMakerWorkspace').then((m) => ({ default: m.SignatureMakerWorkspace })),
+);
+const PdfThumbnailGrid = lazy(() =>
+  import('./components/pdf/PdfThumbnailGrid').then((m) => ({ default: m.PdfThumbnailGrid })),
+);
+
+function revokeBlobUrl(url: string | null | undefined): void {
+  if (url && url.startsWith('blob:')) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function WorkspaceFallback({ label = 'Loading workspace…' }: { label?: string }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-20 gap-3" aria-busy="true" role="status">
+      <Loader2 className="animate-spin motion-reduce:animate-none text-primary" size={28} />
+      <p className="text-sm font-medium text-slate-500 dark:text-slate-400">{label}</p>
+    </div>
+  );
+}
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -831,7 +829,10 @@ function App() {
     if (previewIndex === null || !files[0] || !pageOrder[previewIndex]) return;
     const pageNum = pageOrder[previewIndex];
     try {
-      const arrayBuffer = await files[0].arrayBuffer();
+      const [{ PDFDocument }, arrayBuffer] = await Promise.all([
+        import('pdf-lib'),
+        files[0].arrayBuffer(),
+      ]);
       const sourceDoc = await PDFDocument.load(arrayBuffer);
       const newDoc = await PDFDocument.create();
       const [copiedPage] = await newDoc.copyPages(sourceDoc, [pageNum - 1]);
@@ -857,7 +858,7 @@ function App() {
     const pageNum = pageOrder[previewIndex];
     let tempUrl: string | null = null;
     try {
-      const imgUrl = highResPreview || (tempUrl = await getPageImage(files[0], pageNum, 2000));
+      const imgUrl = highResPreview || (tempUrl = await (await import('./lib/pdfThumbnails')).getPageImage(files[0], pageNum, 2000));
       const a = document.createElement('a');
       a.href = imgUrl;
       a.download = `page-${pageNum}-${files[0].name.replace(/\.[^/.]+$/, '')}.jpg`;
@@ -867,7 +868,7 @@ function App() {
     } catch (err) {
       console.error(err);
     } finally {
-      if (tempUrl) window.setTimeout(() => revokeThumbnailUrl(tempUrl), 1000);
+      if (tempUrl) window.setTimeout(() => revokeBlobUrl(tempUrl), 1000);
     }
   };
 
@@ -898,7 +899,8 @@ function App() {
       setPdfDocError(null);
     });
 
-    acquirePdfDocument(primaryFile)
+    import('./lib/pdfThumbnails')
+      .then(({ acquirePdfDocument }) => acquirePdfDocument(primaryFile))
       .then((doc) => {
         if (cancelled) return;
         setActivePdfDoc(doc);
@@ -922,7 +924,7 @@ function App() {
 
     return () => {
       cancelled = true;
-      void releasePdfDocument(primaryFile);
+      void import('./lib/pdfThumbnails').then(({ releasePdfDocument }) => releasePdfDocument(primaryFile));
     };
   }, [files, activeTool, pdfLoadAttempt]);
 
@@ -979,7 +981,7 @@ function App() {
     if (pageNum === undefined || !files[0]) {
       Promise.resolve().then(() => {
         setHighResPreview((prev) => {
-          revokeThumbnailUrl(prev);
+          revokeBlobUrl(prev);
           return null;
         });
       });
@@ -991,15 +993,16 @@ function App() {
     Promise.resolve().then(() => {
       if (controller.signal.aborted) return;
       setIsLoadingPreview(true);
-      getPageImage(files[0], pageNum, 1600, controller.signal)
+      import('./lib/pdfThumbnails')
+        .then(({ getPageImage }) => getPageImage(files[0], pageNum, 1600, controller.signal))
         .then((url) => {
           if (controller.signal.aborted) {
-            revokeThumbnailUrl(url);
+            revokeBlobUrl(url);
             return;
           }
           activeUrl = url;
           setHighResPreview((prev) => {
-            if (prev !== url) revokeThumbnailUrl(prev);
+            if (prev !== url) revokeBlobUrl(prev);
             return url;
           });
           setIsLoadingPreview(false);
@@ -1015,7 +1018,7 @@ function App() {
     return () => {
       controller.abort();
       if (activeUrl) {
-        revokeThumbnailUrl(activeUrl);
+        revokeBlobUrl(activeUrl);
       }
     };
   }, [previewIndex, files, pageOrder]);
@@ -1323,10 +1326,13 @@ function App() {
     try {
       let resultUrl: string | { url: string; name: string }[] = '';
       if (activeTool === 'merge') {
+        const { mergePdfs } = await import('./lib/pdfProcessing');
         resultUrl = await mergePdfs(files);
       } else if (activeTool === 'split') {
+        const { splitPdf } = await import('./lib/pdfProcessing');
         resultUrl = await splitPdf(files[0], splitMode, pageRange);
       } else if (activeTool === 'compress') {
+        const { compressPdfToTargetSize, compressPdfWithInfo } = await import('./lib/pdfProcessing');
         const compressOpts = { allowRasterizeTextPages };
         if (targetSizeEnabled) {
           const targetBytes = Math.round(targetKb * 1024);
@@ -1355,21 +1361,28 @@ function App() {
           });
         }
       } else if (activeTool === 'rotate') {
+        const { rotatePdf } = await import('./lib/pdfProcessing');
         resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages);
       } else if (activeTool === 'watermark') {
+        const { watermarkPdf } = await import('./lib/pdfProcessing');
         resultUrl = await watermarkPdf(files[0], watermarkMode, watermarkText, watermarkImage);
       } else if (activeTool === 'page-numbers') {
+        const { addPageNumbers } = await import('./lib/pdfProcessing');
         resultUrl = await addPageNumbers(files[0]);
       } else if (activeTool === 'organize') {
+        const { organizePdf } = await import('./lib/pdfProcessing');
         resultUrl = await organizePdf(files[0], organizeAction, pageRange);
       } else if (activeTool === 'convert') {
+        const { imagesToPdf } = await import('./lib/pdfProcessing');
         resultUrl = await imagesToPdf(files);
       } else if (activeTool === 'pdf-to-image') {
+        const { pdfToImages } = await import('./lib/pdfProcessing');
         const result: ConversionResult = await pdfToImages(files[0]);
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'compress-image') {
         if (targetSizeEnabled) {
+          const { compressImagesToTargetSize } = await import('./lib/imageProcessing');
           const targetBytes = Math.round(targetKb * 1024);
           const result = await compressImagesToTargetSize(
             files,
@@ -1385,6 +1398,7 @@ function App() {
             targetKb,
           });
         } else {
+          const { compressImages } = await import('./lib/pdfProcessing');
           const result: ConversionResult = await compressImages(files, imageQuality, imageScale);
           resultUrl = result.url;
           setDownloadExtension(result.extension);
@@ -1402,6 +1416,7 @@ function App() {
           }
         }
       } else if (activeTool === 'resize-image') {
+        const { resizeImages } = await import('./lib/imageProcessing');
         const parsedW =
           resizeDimsInput.width.trim() === '' ? null : Number(resizeDimsInput.width);
         const parsedH =
@@ -1434,44 +1449,55 @@ function App() {
           targetKb: targetSizeEnabled ? targetKb : null,
         });
       } else if (activeTool === 'svg-to-png') {
+        const { svgToPng } = await import('./lib/imageProcessing');
         const result = await svgToPng(files, imageScale);
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'jpg-to-png') {
+        const { convertImageFormat } = await import('./lib/imageProcessing');
         const result = await convertImageFormat(files, 'png');
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'png-to-jpg') {
+        const { convertImageFormat } = await import('./lib/imageProcessing');
         const result = await convertImageFormat(files, 'jpeg', { quality: imageQuality });
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'image-to-webp') {
+        const { convertImageFormat } = await import('./lib/imageProcessing');
         const result = await convertImageFormat(files, 'webp', { quality: imageQuality });
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'webp-to-jpg') {
+        const { convertImageFormat } = await import('./lib/imageProcessing');
         const result = await convertImageFormat(files, 'jpeg', { quality: imageQuality });
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'remove-bg') {
+        const { removeBackground } = await import('./lib/imageProcessing');
         const result: ImageRemovalResult = await removeBackground(files, setBgProgress);
         resultUrl = result.url;
         setDownloadExtension(result.extension);
         setProcessedPreviews(result.previews);
       } else if (activeTool === 'ocr') {
+        const { ocrMakeSearchable } = await import('./lib/ocrProcessing');
         resultUrl = await ocrMakeSearchable(files[0], { language: ocrLanguage, autoRotate: ocrAutoRotate, detectQr: ocrDetectQr, extractTables: ocrExtractTables }, setOcrProgress);
       } else if (activeTool === 'ocr-extract') {
+        const { ocrExtractText } = await import('./lib/ocrProcessing');
         const textResult = await ocrExtractText(files[0], { language: ocrLanguage, autoRotate: ocrAutoRotate, detectQr: ocrDetectQr, extractTables: ocrExtractTables }, setOcrProgress);
         setOcrTextResult(textResult);
         // No download URL for extract — we show the text inline
         resultUrl = '';
       } else if (activeTool === 'flatten-pdf') {
+        const { flattenPdf } = await import('./lib/pdfProcessing');
         resultUrl = await flattenPdf(files[0]);
       } else if (activeTool === 'protect-pdf') {
         if (!pdfPassword) throw new Error('Password is required to lock the PDF.');
+        const { protectPdf } = await import('./lib/pdfProcessing');
         resultUrl = await protectPdf(files[0], pdfPassword);
       } else if (activeTool === 'unlock-pdf') {
         if (!pdfPassword) throw new Error('Password is required to unlock the PDF.');
+        const { unlockPdf } = await import('./lib/pdfProcessing');
         resultUrl = await unlockPdf(files[0], pdfPassword);
       } else if (activeTool === 'html-to-pdf') {
         let content = htmlContent;
@@ -1483,6 +1509,7 @@ function App() {
         const element = document.createElement('div');
         element.innerHTML = content;
 
+        const { default: html2pdf } = await import('html2pdf.js');
         const blob = await html2pdf().from(element).output('blob');
         resultUrl = URL.createObjectURL(blob);
       } else if (activeTool === 'pdf-to-markdown') {
@@ -1871,16 +1898,18 @@ function App() {
             </section>
           </div>
         ) : activeTool === 'edit-pdf' && files.length > 0 ? (
-          <PdfEditor
-            file={files[0]}
-            onBack={() => {
-              setFiles([]);
-              setActivePdfDoc(null);
-              setPageOrder([]);
-              setPreviewIndex(null);
-              setPdfDocError(null);
-            }}
-          />
+          <Suspense fallback={<WorkspaceFallback label="Loading PDF editor…" />}>
+            <PdfEditor
+              file={files[0]}
+              onBack={() => {
+                setFiles([]);
+                setActivePdfDoc(null);
+                setPageOrder([]);
+                setPreviewIndex(null);
+                setPdfDocError(null);
+              }}
+            />
+          </Suspense>
         ) : (
           // Workspace View
           <div className="px-6 py-12">
@@ -1937,6 +1966,7 @@ function App() {
                     )}
                   </AnimatePresence>
 
+                  <Suspense fallback={<WorkspaceFallback />}>
                   {activeTool === 'image-merge' && (
                     <>
                       <input
@@ -1992,6 +2022,7 @@ function App() {
                       isNativeApp={isNative()}
                     />
                   )}
+                  </Suspense>
                 </div>
               ) : (
                 <div className="flex flex-col lg:flex-row gap-8 items-start">
@@ -2087,17 +2118,19 @@ function App() {
                           </p>
                         )}
                       </div>
-                      <PdfThumbnailGrid
-                        pdfDoc={activePdfDoc}
-                        pageOrder={pageOrder}
-                        isLoadingDoc={loadingThumbnails}
-                        docError={pdfDocError}
-                        onRetry={() => setPdfLoadAttempt((n) => n + 1)}
-                        maxWidth={180}
-                        reorderable={activeTool === 'organize' && organizeAction === 'reorder'}
-                        onReorder={handleReorderPages}
-                        onSelectPage={(idx) => setPreviewIndex(idx)}
-                      />
+                      <Suspense fallback={<WorkspaceFallback label="Loading page previews…" />}>
+                        <PdfThumbnailGrid
+                          pdfDoc={activePdfDoc}
+                          pageOrder={pageOrder}
+                          isLoadingDoc={loadingThumbnails}
+                          docError={pdfDocError}
+                          onRetry={() => setPdfLoadAttempt((n) => n + 1)}
+                          maxWidth={180}
+                          reorderable={activeTool === 'organize' && organizeAction === 'reorder'}
+                          onReorder={handleReorderPages}
+                          onSelectPage={(idx) => setPreviewIndex(idx)}
+                        />
+                      </Suspense>
                     </motion.div>
                   )}
 
