@@ -49,7 +49,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import type { ConversionResult, TargetCompressionResult } from './lib/pdfProcessing';
+import type { ConversionResult, TargetCompressionResult, PdfProgressInfo } from './lib/pdfProcessing';
 import type {
   ImageRemovalPreview,
   ImageRemovalResult,
@@ -57,6 +57,7 @@ import type {
 } from './lib/imageProcessing';
 import {
   computeResizeDimensions,
+  formatBytes,
   pixelsToPhysical,
   type PhysicalUnit,
 } from './lib/imageToolsMath';
@@ -714,6 +715,10 @@ function App() {
   const [loadingThumbnails, setLoadingThumbnails] = useState(false);
   const [pdfDocError, setPdfDocError] = useState<string | null>(null);
   const [pdfLoadAttempt, setPdfLoadAttempt] = useState(0);
+  const [pdfProgress, setPdfProgress] = useState<PdfProgressInfo | null>(null);
+  const [jobCancelled, setJobCancelled] = useState(false);
+  const [isWorkspaceDragging, setIsWorkspaceDragging] = useState(false);
+  const activeJobAbortRef = useRef<AbortController | null>(null);
 
   const mergeImageInputRef = useRef<HTMLInputElement | null>(null);
   const resizeUnitRef = useRef<PhysicalUnit | '%'>(resizeUnit);
@@ -748,7 +753,34 @@ function App() {
     setDownloadUrls((prev) => (prev.length > 0 ? [] : prev));
     setCompressionStats((prev) => (prev !== null ? null : prev));
     setError((prev) => (prev ? '' : prev));
+    setJobCancelled(false);
   }, []);
+
+  const handleCancelProcessing = useCallback(() => {
+    activeJobAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      activeJobAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Keyboard navigation for preview modal (Escape, ArrowLeft, ArrowRight)
+  useEffect(() => {
+    if (previewIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewIndex(null);
+      } else if (e.key === 'ArrowLeft') {
+        setPreviewIndex((prev) => (prev !== null && prev > 0 ? prev - 1 : prev));
+      } else if (e.key === 'ArrowRight') {
+        setPreviewIndex((prev) => (prev !== null && prev < pageOrder.length - 1 ? prev + 1 : prev));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewIndex, pageOrder.length]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -1057,11 +1089,21 @@ function App() {
   const handleDragOver = (e: React.DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!isWorkspaceDragging) setIsWorkspaceDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsWorkspaceDragging(false);
+    }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    setIsWorkspaceDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const newFiles = Array.from(e.dataTransfer.files);
       if (selectedTool.multiple) {
@@ -1312,8 +1354,19 @@ function App() {
       return;
     }
 
+    activeJobAbortRef.current?.abort();
+    const jobController = new AbortController();
+    activeJobAbortRef.current = jobController;
+    const jobSignal = jobController.signal;
+    const onPdfProgress = (_pct: number, info?: PdfProgressInfo) => {
+      if (jobSignal.aborted) return;
+      if (info) setPdfProgress(info);
+    };
+
     setLoading(true);
     setError('');
+    setJobCancelled(false);
+    setPdfProgress(null);
     setDownloadUrl('');
     setCompressionStats(null);
     setOcrProgress(null);
@@ -1327,16 +1380,16 @@ function App() {
       let resultUrl: string | { url: string; name: string }[] = '';
       if (activeTool === 'merge') {
         const { mergePdfs } = await import('./lib/pdfProcessing');
-        resultUrl = await mergePdfs(files);
+        resultUrl = await mergePdfs(files, onPdfProgress, jobSignal);
       } else if (activeTool === 'split') {
         const { splitPdf } = await import('./lib/pdfProcessing');
-        resultUrl = await splitPdf(files[0], splitMode, pageRange);
+        resultUrl = await splitPdf(files[0], splitMode, pageRange, onPdfProgress, jobSignal);
       } else if (activeTool === 'compress') {
         const { compressPdfToTargetSize, compressPdfWithInfo } = await import('./lib/pdfProcessing');
         const compressOpts = { allowRasterizeTextPages };
         if (targetSizeEnabled) {
           const targetBytes = Math.round(targetKb * 1024);
-          const result = await compressPdfToTargetSize(files[0], targetBytes, undefined, undefined, compressOpts);
+          const result = await compressPdfToTargetSize(files[0], targetBytes, onPdfProgress, jobSignal, compressOpts);
           resultUrl = result.url;
           setCompressionStats({
             originalBytes: result.originalBytes,
@@ -1348,7 +1401,7 @@ function App() {
             targetKb,
           });
         } else {
-          const result = await compressPdfWithInfo(files[0], compressLevel, undefined, undefined, compressOpts);
+          const result = await compressPdfWithInfo(files[0], compressLevel, onPdfProgress, jobSignal, compressOpts);
           resultUrl = result.url;
           setCompressionStats({
             originalBytes: result.originalBytes,
@@ -1362,22 +1415,22 @@ function App() {
         }
       } else if (activeTool === 'rotate') {
         const { rotatePdf } = await import('./lib/pdfProcessing');
-        resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages);
+        resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages, onPdfProgress, jobSignal);
       } else if (activeTool === 'watermark') {
         const { watermarkPdf } = await import('./lib/pdfProcessing');
-        resultUrl = await watermarkPdf(files[0], watermarkMode, watermarkText, watermarkImage);
+        resultUrl = await watermarkPdf(files[0], watermarkMode, watermarkText, watermarkImage, onPdfProgress, jobSignal);
       } else if (activeTool === 'page-numbers') {
         const { addPageNumbers } = await import('./lib/pdfProcessing');
-        resultUrl = await addPageNumbers(files[0]);
+        resultUrl = await addPageNumbers(files[0], onPdfProgress, jobSignal);
       } else if (activeTool === 'organize') {
         const { organizePdf } = await import('./lib/pdfProcessing');
-        resultUrl = await organizePdf(files[0], organizeAction, pageRange);
+        resultUrl = await organizePdf(files[0], organizeAction, pageRange, onPdfProgress, jobSignal);
       } else if (activeTool === 'convert') {
         const { imagesToPdf } = await import('./lib/pdfProcessing');
-        resultUrl = await imagesToPdf(files);
+        resultUrl = await imagesToPdf(files, onPdfProgress, undefined, jobSignal);
       } else if (activeTool === 'pdf-to-image') {
         const { pdfToImages } = await import('./lib/pdfProcessing');
-        const result: ConversionResult = await pdfToImages(files[0]);
+        const result: ConversionResult = await pdfToImages(files[0], onPdfProgress, jobSignal);
         resultUrl = result.url;
         setDownloadExtension(result.extension);
       } else if (activeTool === 'compress-image') {
@@ -1490,7 +1543,7 @@ function App() {
         resultUrl = '';
       } else if (activeTool === 'flatten-pdf') {
         const { flattenPdf } = await import('./lib/pdfProcessing');
-        resultUrl = await flattenPdf(files[0]);
+        resultUrl = await flattenPdf(files[0], onPdfProgress, jobSignal);
       } else if (activeTool === 'protect-pdf') {
         if (!pdfPassword) throw new Error('Password is required to lock the PDF.');
         const { protectPdf } = await import('./lib/pdfProcessing');
@@ -1527,13 +1580,20 @@ function App() {
 
       recordDailyUsageSuccess();
     } catch (requestError: unknown) {
-      if (requestError instanceof Error) {
+      if (jobSignal.aborted || (requestError instanceof DOMException && requestError.name === 'AbortError')) {
+        setJobCancelled(true);
+        setError('');
+      } else if (requestError instanceof Error) {
         setError(requestError.message);
       } else {
         setError('Operation failed.');
       }
     } finally {
+      if (activeJobAbortRef.current === jobController) {
+        activeJobAbortRef.current = null;
+      }
       setLoading(false);
+      setPdfProgress(null);
     }
   };
 
@@ -1733,7 +1793,7 @@ function App() {
           <div className="flex flex-col">
             {/* Hero Section */}
             <section className="relative pt-20 pb-16 overflow-hidden">
-              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-4xl h-96 bg-primary/10 blur-[120px] rounded-full -z-10 animate-pulse"></div>
+              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-4xl h-96 bg-primary/10 blur-[120px] rounded-full -z-10 animate-pulse motion-reduce:animate-none"></div>
               <div className="px-6 max-w-7xl mx-auto text-center">
                 <motion.div
                   initial={{ opacity: 0, y: 20 }}
@@ -2036,7 +2096,7 @@ function App() {
                       <input
                         id="file-input"
                         type="file"
-                        className="hidden"
+                        className="sr-only peer"
                         multiple={selectedTool.multiple}
                         accept={
                           activeTool === 'svg-to-png' ? '.svg' :
@@ -2051,23 +2111,31 @@ function App() {
                       />
                       <label
                         htmlFor="file-input"
+                        onDragEnter={handleDragOver}
                         onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
                         onDrop={handleDrop}
                         className={cn(
-                          'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-all duration-300',
-                          files.length > 0
-                            ? 'border-primary bg-primary/5 text-primary'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-primary/50 group-hover:bg-white dark:group-hover:bg-slate-900 shadow-inner'
+                          'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-12 sm:py-16 text-center transition-[transform,border-color,background-color,box-shadow] duration-200 peer-focus-visible:outline-none peer-focus-visible:ring-4 peer-focus-visible:ring-primary/25 peer-focus-visible:border-primary',
+                          isWorkspaceDragging
+                            ? 'border-primary bg-primary/10 ring-4 ring-primary/15 scale-[1.01]'
+                            : files.length > 0
+                              ? 'border-primary bg-primary/5 text-primary'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-primary/50 group-hover:bg-white dark:group-hover:bg-slate-900 shadow-inner'
                         )}
                       >
                         <div className={cn(
-                          "w-16 h-16 rounded-full flex items-center justify-center mb-6 transition-all duration-300",
-                          files.length > 0 ? "bg-primary text-white scale-110" : "bg-white dark:bg-slate-800 text-slate-400 group-hover:text-primary group-hover:scale-110 shadow-sm"
+                          "w-16 h-16 rounded-full flex items-center justify-center mb-6 transition-[transform,background-color,color] duration-200",
+                          isWorkspaceDragging || files.length > 0 ? "bg-primary text-white scale-105" : "bg-white dark:bg-slate-800 text-slate-400 group-hover:text-primary group-hover:scale-105 shadow-sm"
                         )}>
-                          <Upload size={32} />
+                          <Upload size={32} aria-hidden="true" />
                         </div>
                         <span className="text-xl font-bold text-slate-900 dark:text-white mb-2">
-                          {files.length > 0 ? `${files.length} files selected` : `Drop your ${activeTool === 'svg-to-png' ? 'SVG files' :
+                          {isWorkspaceDragging
+                            ? 'Release to add your files'
+                            : files.length > 0
+                              ? `${files.length} ${files.length === 1 ? 'file' : 'files'} selected`
+                              : `Drop your ${activeTool === 'svg-to-png' ? 'SVG files' :
                               activeTool === 'jpg-to-png' ? 'JPG images' :
                                 activeTool === 'png-to-jpg' ? 'PNG images' :
                                   activeTool === 'image-to-webp' ? 'JPG/PNG images' :
@@ -2081,6 +2149,45 @@ function App() {
                         </p>
                       </label>
                     </motion.div>
+
+                    {files.length > 0 && (() => {
+                      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+                      const deviceMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+                      const isHeavy = totalBytes >= 25 * 1024 * 1024 || pageOrder.length >= 150 || (typeof deviceMem === 'number' && deviceMem <= 4);
+                      return (
+                        <div className="grid gap-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 text-sm shadow-sm">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <FileText size={16} aria-hidden="true" className="text-primary shrink-0" />
+                              <span className="font-semibold text-slate-900 dark:text-white truncate">{files[0].name}</span>
+                              {files.length > 1 && (
+                                <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">+{files.length - 1} more</span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                              <span>{formatBytes(totalBytes)}</span>
+                              {pageOrder.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{pageOrder.length} {pageOrder.length === 1 ? 'page' : 'pages'}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          {isHeavy && (
+                            <div
+                              role="status"
+                              className="flex items-start gap-2.5 rounded-xl border border-blue-200/80 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/30 px-4 py-2.5 text-xs font-medium text-blue-800 dark:text-blue-200"
+                            >
+                              <AlertCircle size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
+                              <span>
+                                Large document detected — everything runs locally in your browser. Previews load only for visible pages to keep things calm and responsive.
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {files.length > 0 && (
                       <SortableFileQueue
@@ -2138,6 +2245,9 @@ function App() {
                   <AnimatePresence>
                     {previewIndex !== null && pageOrder[previewIndex] !== undefined && (
                       <motion.div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={`Page preview for ${files[0]?.name ?? 'document'}`}
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
@@ -2384,32 +2494,99 @@ function App() {
                       {loading ? 'Processing...' : `Start ${selectedTool.label}`}
                     </button>
 
+                    {/* Real Worker / Page Progress Display with Cancel */}
+                    {loading && pdfProgress && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.2 }}
+                        aria-live="polite"
+                        className="mt-6 rounded-2xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/80 dark:bg-blue-950/30 p-5"
+                      >
+                        <div className="flex items-center justify-between gap-3 mb-3">
+                          <span className="text-xs font-bold uppercase tracking-wider text-primary dark:text-blue-400 truncate">
+                            {pdfProgress.stage}
+                          </span>
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
+                            {pdfProgress.current !== undefined && pdfProgress.total !== undefined
+                              ? `Page ${pdfProgress.current} of ${pdfProgress.total}`
+                              : `${pdfProgress.percent}%`}
+                          </span>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={pdfProgress.stage}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(pdfProgress.percent)}
+                          className="w-full bg-blue-100 dark:bg-blue-900/40 rounded-full h-2.5 overflow-hidden"
+                        >
+                          <div
+                            className="h-full w-full bg-primary rounded-full origin-left transition-transform duration-200 motion-reduce:transition-none"
+                            style={{ transform: `scaleX(${Math.max(0, Math.min(1, pdfProgress.percent / 100))})` }}
+                          />
+                        </div>
+                        <div className="mt-3 flex items-center justify-between">
+                          <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                            {Math.round(pdfProgress.percent)}%
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCancelProcessing}
+                            className="btn btn-secondary text-xs px-3 py-1.5"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+
+                    {/* Fallback Cancel button when loading without structured progress yet */}
+                    {loading && !pdfProgress && !ocrProgress && bgProgress === null && (
+                      <div className="mt-4 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={handleCancelProcessing}
+                          className="btn btn-secondary text-xs px-4 py-1.5"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+
                     {/* OCR Progress Display */}
                     {loading && ocrProgress && (
                       <motion.div
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.2 }}
+                        aria-live="polite"
                         className="mt-6 rounded-2xl border border-blue-100 dark:border-blue-900/30 bg-blue-50 dark:bg-blue-900/10 p-6"
                       >
                         <div className="flex items-center justify-between mb-3">
                           <span className="text-xs font-black uppercase tracking-widest text-blue-500 dark:text-blue-400">
-                            {ocrProgress.phase === 'rendering' && '📄 Rendering page'}
-                            {ocrProgress.phase === 'recognizing' && '🔍 Recognizing text'}
-                            {ocrProgress.phase === 'building' && '🏗️ Building PDF'}
+                            {ocrProgress.phase === 'rendering' && 'Rendering page'}
+                            {ocrProgress.phase === 'recognizing' && 'Recognizing text'}
+                            {ocrProgress.phase === 'building' && 'Building PDF'}
                           </span>
-                          <span className="text-sm font-bold text-blue-600 dark:text-blue-300">
+                          <span className="text-sm font-bold text-blue-600 dark:text-blue-300 tabular-nums">
                             Page {ocrProgress.currentPage} of {ocrProgress.totalPages}
                           </span>
                         </div>
-                        <div className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden">
-                          <motion.div
-                            className="h-full bg-gradient-to-r from-blue-500 to-primary rounded-full"
-                            initial={{ width: 0 }}
-                            animate={{ width: `${ocrProgress.percent}%` }}
-                            transition={{ duration: 0.3, ease: 'easeOut' }}
+                        <div
+                          role="progressbar"
+                          aria-label="OCR progress"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(ocrProgress.percent)}
+                          className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden"
+                        >
+                          <div
+                            className="h-full w-full bg-gradient-to-r from-blue-500 to-primary rounded-full origin-left transition-transform duration-200 motion-reduce:transition-none"
+                            style={{ transform: `scaleX(${Math.max(0, Math.min(1, ocrProgress.percent / 100))})` }}
                           />
                         </div>
-                        <p className="mt-2 text-xs font-medium text-blue-500 dark:text-blue-400 text-right">{ocrProgress.percent}%</p>
+                        <p className="mt-2 text-xs font-medium text-blue-500 dark:text-blue-400 text-right tabular-nums">{ocrProgress.percent}%</p>
                       </motion.div>
                     )}
 
@@ -2418,22 +2595,29 @@ function App() {
                       <motion.div
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.2 }}
+                        aria-live="polite"
                         className="mt-6 rounded-2xl border border-blue-100 dark:border-blue-900/30 bg-blue-50 dark:bg-blue-900/10 p-6"
                       >
                         <div className="flex items-center justify-between mb-3">
-                          <span className="text-xs font-black uppercase tracking-widest text-blue-500 dark:text-blue-400 animate-pulse">
-                            ⚡ Removing Background
+                          <span className="text-xs font-black uppercase tracking-widest text-blue-500 dark:text-blue-400">
+                            Removing Background
                           </span>
-                          <span className="text-sm font-bold text-blue-600 dark:text-blue-300">
+                          <span className="text-sm font-bold text-blue-600 dark:text-blue-300 tabular-nums">
                             {bgProgress}%
                           </span>
                         </div>
-                        <div className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden">
-                          <motion.div
-                            className="h-full bg-gradient-to-r from-blue-500 to-primary rounded-full"
-                            initial={{ width: 0 }}
-                            animate={{ width: `${bgProgress}%` }}
-                            transition={{ duration: 0.3, ease: 'easeOut' }}
+                        <div
+                          role="progressbar"
+                          aria-label="Background removal progress"
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(bgProgress)}
+                          className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden"
+                        >
+                          <div
+                            className="h-full w-full bg-gradient-to-r from-blue-500 to-primary rounded-full origin-left transition-transform duration-200 motion-reduce:transition-none"
+                            style={{ transform: `scaleX(${Math.max(0, Math.min(1, bgProgress / 100))})` }}
                           />
                         </div>
                       </motion.div>
@@ -2441,11 +2625,36 @@ function App() {
                   </motion.div>
 
                   <AnimatePresence>
+                    {jobCancelled && !loading && (
+                      <motion.div
+                        role="status"
+                        aria-live="polite"
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -10 }}
+                        transition={{ duration: 0.18 }}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-5 py-4 text-sm text-slate-700 dark:text-slate-200 mt-6"
+                      >
+                        <span className="font-medium">Operation cancelled. Your files are still ready.</span>
+                        <button
+                          type="button"
+                          onClick={() => setJobCancelled(false)}
+                          aria-label="Dismiss cancelled notice"
+                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <X size={16} />
+                        </button>
+                      </motion.div>
+                    )}
+
                     {downloadUrl && (
                       <motion.div
+                        role="status"
+                        aria-live="polite"
                         initial={{ opacity: 0, y: 20 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -20 }}
+                        transition={{ duration: 0.2 }}
                         className="flex flex-col gap-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/30 bg-emerald-50 dark:bg-emerald-900/10 p-6 text-emerald-900 dark:text-emerald-100 shadow-xl shadow-emerald-500/10 mt-6"
                       >
                         <div className="flex items-center gap-4">
@@ -2520,17 +2729,39 @@ function App() {
 
                     {error && (
                       <motion.div
-                        initial={{ opacity: 0, scale: 0.9 }}
+                        role="alert"
+                        initial={{ opacity: 0, scale: 0.96 }}
                         animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.9 }}
-                        className="flex items-center gap-4 rounded-2xl border border-red-100 dark:border-red-900/30 bg-red-50 dark:bg-red-900/10 px-6 py-4 text-red-600 dark:text-red-400 shadow-sm"
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={{ duration: 0.18 }}
+                        className="flex items-start justify-between gap-4 rounded-2xl border border-red-100 dark:border-red-900/30 bg-red-50 dark:bg-red-900/10 px-5 py-4 text-red-700 dark:text-red-300 shadow-sm mt-6"
                       >
-                        <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
-                          <AlertCircle size={20} />
+                        <div className="flex items-start gap-3">
+                          <div className="w-9 h-9 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
+                            <AlertCircle size={18} aria-hidden="true" />
+                          </div>
+                          <div>
+                            <p className="text-sm font-bold">{error}</p>
+                            {canProcess && (
+                              <button
+                                type="button"
+                                onClick={processFile}
+                                className="mt-2 btn btn-secondary text-xs px-3 py-1"
+                              >
+                                Try again
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-sm font-bold">{error}</p>
+                        <button
+                          type="button"
+                          onClick={() => setError('')}
+                          aria-label="Dismiss error"
+                          className="rounded-lg p-1 text-red-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-900/30 shrink-0"
+                        >
+                          <X size={16} />
+                        </button>
                       </motion.div>
-
                     )}
 
                     {/* OCR Extracted Text Results */}

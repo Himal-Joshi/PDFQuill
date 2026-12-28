@@ -55,7 +55,9 @@ export function PdfEditor({ file, onBack }: PdfEditorProps) {
     future: [],
   });
 
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768,
+  );
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
