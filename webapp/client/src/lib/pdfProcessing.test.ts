@@ -6,6 +6,10 @@ import {
   buildPdfCompressionLadder,
   createPrintSheetPdf,
 } from './pdfProcessing.ts';
+import {
+  pickBestCompressionCandidate,
+  shouldRasterizePage,
+} from './pdfWorkerCore.ts';
 
 // 1x1 transparent PNG
 const ONE_PX_PNG = Uint8Array.from(
@@ -57,4 +61,36 @@ test('createPrintSheetPdf creates single-page PDF with exact point dimensions', 
   const { width, height } = doc.getPage(0).getSize();
   assert.equal(Math.round(width), 288);
   assert.equal(Math.round(height), 432);
+});
+
+test('pickBestCompressionCandidate never returns a file larger than or equal to input', () => {
+  const originalSize = 1000;
+  const larger = new ArrayBuffer(1500);
+  const equal = new ArrayBuffer(1000);
+  const res1 = pickBestCompressionCandidate(originalSize, [
+    { method: 'qpdf', bytes: larger, rasterizedPages: 0 },
+    { method: 'raster', bytes: equal, rasterizedPages: 3 },
+  ]);
+  assert.equal(res1.method, 'original');
+  assert.equal(res1.keptOriginal, true);
+  assert.equal(res1.bytes, null);
+
+  const smallerQpdf = new ArrayBuffer(850);
+  const smallerRaster = new ArrayBuffer(600);
+  const res2 = pickBestCompressionCandidate(originalSize, [
+    { method: 'qpdf', bytes: smallerQpdf, rasterizedPages: 0 },
+    { method: 'selective-raster', bytes: smallerRaster, rasterizedPages: 2 },
+  ]);
+  assert.equal(res2.method, 'selective-raster');
+  assert.equal(res2.keptOriginal, false);
+  assert.equal(res2.bytes, smallerRaster);
+  assert.equal(res2.rasterizedPages, 2);
+});
+
+test('shouldRasterizePage protects selectable text unless user opts in', () => {
+  assert.equal(shouldRasterizePage({ imageOps: 0, textChars: 500 }, false), false);
+  assert.equal(shouldRasterizePage({ imageOps: 1, textChars: 120 }, false), false);
+  assert.equal(shouldRasterizePage({ imageOps: 1, textChars: 0 }, false), true);
+  assert.equal(shouldRasterizePage({ imageOps: 0, textChars: 500 }, true), true);
+  assert.equal(shouldRasterizePage({ imageOps: 0, textChars: 0 }, false), false);
 });

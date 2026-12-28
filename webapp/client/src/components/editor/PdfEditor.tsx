@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type {
   EditorElement,
   EditorToolMode,
@@ -15,7 +15,7 @@ import { EditorToolbar } from './EditorToolbar.tsx';
 import { EditorSidebar } from './EditorSidebar.tsx';
 import { EditorCanvas } from './EditorCanvas.tsx';
 import { SignatureModal } from './SignatureModal.tsx';
-import { generateThumbnails, type PageThumbnail } from '../../lib/pdfThumbnails.ts';
+import { acquirePdfDocument, releasePdfDocument } from '../../lib/pdfThumbnails.ts';
 import { exportEditedPdf } from '../../lib/pdfEditorProcessing.ts';
 
 interface PdfEditorProps {
@@ -24,7 +24,8 @@ interface PdfEditorProps {
 }
 
 export function PdfEditor({ file, onBack }: PdfEditorProps) {
-  const [pdfDoc, setPdfDoc] = useState<any | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(0); // 0-based
   const [zoom, setZoom] = useState(1.0);
@@ -54,45 +55,74 @@ export function PdfEditor({ file, onBack }: PdfEditorProps) {
     future: [],
   });
 
-  const [thumbnails, setThumbnails] = useState<PageThumbnail[]>([]);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768,
+  );
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   const pageCanvasSizesRef = useRef<Map<number, { width: number; height: number }>>(new Map());
 
-  // Load PDF.js document and generate page thumbnails
+  const elementCounts = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const el of elements) {
+      map.set(el.pageIndex, (map.get(el.pageIndex) ?? 0) + 1);
+    }
+    return map;
+  }, [elements]);
+
+  // Share the cached PDF.js document (single parse) and release/destroy on unmount or file change
   useEffect(() => {
     let isCancelled = false;
+    Promise.resolve().then(() => {
+      if (!isCancelled) {
+        setLoadError(null);
+        setPdfDoc(null);
+        setNumPages(0);
+      }
+    });
 
-    async function loadDocument() {
-      try {
-        const buffer = await file.arrayBuffer();
-        const loadedPdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+    acquirePdfDocument(file)
+      .then((loadedPdf) => {
         if (isCancelled) return;
-
         setPdfDoc(loadedPdf);
         setNumPages(loadedPdf.numPages);
-
-        // Generate thumbnails in background
-        const thumbs = await generateThumbnails(file, 160);
-        if (!isCancelled) {
-          setThumbnails(thumbs);
-        }
-      } catch (err: any) {
+      })
+      .catch((err: unknown) => {
+        if (isCancelled) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         console.error('Failed to load PDF in editor:', err);
-        if (err?.name === 'PasswordException') {
-          alert('This PDF is password-protected. Please use the Unlock PDF tool to remove the password first.');
-          onBack();
+        const name = typeof err === 'object' && err !== null && 'name' in err ? String((err as { name: string }).name) : '';
+        if (name === 'PasswordException') {
+          setLoadError('This PDF is password-protected. Please use Unlock PDF first.');
+        } else {
+          setLoadError('Could not load this PDF in the editor. Check that the file is valid and try again.');
         }
-      }
-    }
+      });
 
-    loadDocument();
     return () => {
       isCancelled = true;
+      void releasePdfDocument(file);
     };
-  }, [file, onBack]);
+  }, [file]);
+
+  const handleSelectPage = useCallback((idx: number) => {
+    setCurrentPage(idx);
+    setSelectedElementId(null);
+    const pageEl = document.getElementById(`editor-page-${idx}`);
+    if (pageEl) {
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      pageEl.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    }
+  }, []);
+
+  const handlePageVisible = useCallback((idx: number) => {
+    setCurrentPage(idx);
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setIsSidebarCollapsed((c) => !c);
+  }, []);
 
   // History Helper: push a new snapshot
   const commitElementsChange = useCallback((newElements: EditorElement[]) => {
@@ -557,25 +587,30 @@ export function PdfEditor({ file, onBack }: PdfEditorProps) {
       <div className="flex-1 flex overflow-hidden">
         {/* Left Page Thumbnail Rail */}
         <EditorSidebar
+          pdfDoc={pdfDoc}
           numPages={numPages}
           currentPage={currentPage}
-          onSelectPage={(idx) => {
-            setCurrentPage(idx);
-            setSelectedElementId(null);
-            const pageEl = document.getElementById(`editor-page-${idx}`);
-            if (pageEl) {
-              pageEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-          }}
-          elements={elements}
-          thumbnails={thumbnails}
+          onSelectPage={handleSelectPage}
+          elementCounts={elementCounts}
           isCollapsed={isSidebarCollapsed}
-          onToggleCollapse={() => setIsSidebarCollapsed((c) => !c)}
+          onToggleCollapse={handleToggleSidebar}
         />
 
         {/* Center Canvas Viewport */}
         <main className="flex-1 overflow-auto bg-slate-200/60 dark:bg-slate-950 flex flex-col items-center justify-start custom-scrollbar">
-          {pdfDoc && (
+          {loadError ? (
+            <div role="alert" className="m-8 max-w-md rounded-2xl border border-red-200 dark:border-red-900/50 bg-white dark:bg-slate-900 p-6 text-center shadow-lg">
+              <p className="text-sm font-medium text-red-700 dark:text-red-300 mb-4">{loadError}</p>
+              <button type="button" onClick={onBack} className="btn btn-secondary text-sm px-4 py-2">
+                Back to tools
+              </button>
+            </div>
+          ) : !pdfDoc ? (
+            <div className="flex flex-col items-center justify-center py-24 gap-3" aria-busy="true">
+              <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin motion-reduce:animate-none" />
+              <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Opening document…</p>
+            </div>
+          ) : (
             <EditorCanvas
               pdfDoc={pdfDoc}
               numPages={numPages}
@@ -602,7 +637,7 @@ export function PdfEditor({ file, onBack }: PdfEditorProps) {
               onDeleteElement={handleDeleteElement}
               onDuplicateElement={handleDuplicateElement}
               onCanvasSizeChange={handleCanvasSizeChange}
-              onPageVisible={(idx) => setCurrentPage(idx)}
+              onPageVisible={handlePageVisible}
             />
           )}
         </main>
