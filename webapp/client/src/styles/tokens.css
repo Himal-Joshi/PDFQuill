@@ -1,0 +1,119 @@
+/* PDFQuill — Working Paper Desk tokens (light & dark) */
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Daylight desk primitives & semantics */
+  --desk: #dce3e1;
+  --desk-sunk: #ced7d4;
+  --desk-rule: #b4bfbc;
+  --paper: #ffffff;
+  --paper-tint: #f6f8f7;
+  --paper-edge: #c9d1cf;
+  --paper-fold: #e6ebe9;
+
+  --ink-text: #101426;
+  --ink-muted: #475066;
+  --ink-subtle: #586174;
+
+  --ink-primary: #1d2f8f;
+  --ink-primary-fg: #ffffff;
+  --ink-primary-hover: #162472;
+  --ink-primary-soft: #e8ecfa;
+
+  --pencil-red: #d7263d;
+  --pencil-red-text: #b41d30;
+  --pencil-red-soft: #fdecef;
+
+  --highlighter: #ffe45c;
+  --highlighter-ink: #101426;
+  --highlighter-soft: #fff6c2;
+
+  /* Geometry */
+  --radius-paper: 2px;
+  --radius-btn: 8px;
+
+  /* Contact shadows (no fog/glow) */
+  --shadow-paper: 0 1px 0 var(--paper-edge), 0 2px 4px rgba(16, 20, 38, 0.08);
+  --shadow-paper-lifted: 0 1px 0 var(--paper-edge), 0 10px 22px rgba(16, 20, 38, 0.14), 0 2px 4px rgba(16, 20, 38, 0.08);
+
+  /* Motion */
+  --ease-paper: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-control: 180ms;
+  --duration-sheet: 460ms;
+
+  /* Scrollbars & native form accents */
+  accent-color: var(--ink-primary);
+  scrollbar-color: var(--desk-rule) transparent;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --desk: #14181a;
+  --desk-sunk: #0e1113;
+  --desk-rule: #2a3134;
+  --paper: #1e2329;
+  --paper-tint: #262c35;
+  --paper-edge: #424c58;
+  --paper-fold: #333c48;
+
+  --ink-text: #eef1f4;
+  --ink-muted: #b4bcc7;
+  --ink-subtle: #95a0ae;
+
+  --ink-primary: #8da2ff;
+  --ink-primary-fg: #0f1426;
+  --ink-primary-hover: #a8b8ff;
+  --ink-primary-soft: #252e4a;
+
+  --pencil-red: #ff6b7d;
+  --pencil-red-text: #ff8594;
+  --pencil-red-soft: #361c22;
+
+  --highlighter: #ffe45c;
+  --highlighter-ink: #101426;
+  --highlighter-soft: #3b3414;
+
+  --shadow-paper: 0 1px 0 var(--paper-edge), 0 2px 6px rgba(0, 0, 0, 0.45);
+  --shadow-paper-lifted: 0 1px 0 var(--paper-edge), 0 12px 26px rgba(0, 0, 0, 0.6), 0 2px 5px rgba(0, 0, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])):not(.light) {
+    --desk: #14181a;
+    --desk-sunk: #0e1113;
+    --desk-rule: #2a3134;
+    --paper: #1e2329;
+    --paper-tint: #262c35;
+    --paper-edge: #424c58;
+    --paper-fold: #333c48;
+
+    --ink-text: #eef1f4;
+    --ink-muted: #b4bcc7;
+    --ink-subtle: #95a0ae;
+
+    --ink-primary: #8da2ff;
+    --ink-primary-fg: #0f1426;
+    --ink-primary-hover: #a8b8ff;
+    --ink-primary-soft: #252e4a;
+
+    --pencil-red: #ff6b7d;
+    --pencil-red-text: #ff8594;
+    --pencil-red-soft: #361c22;
+
+    --highlighter: #ffe45c;
+    --highlighter-ink: #101426;
+    --highlighter-soft: #3b3414;
+
+    --shadow-paper: 0 1px 0 var(--paper-edge), 0 2px 6px rgba(0, 0, 0, 0.45);
+    --shadow-paper-lifted: 0 1px 0 var(--paper-edge), 0 12px 26px rgba(0, 0, 0, 0.6), 0 2px 5px rgba(0, 0, 0, 0.4);
+  }
+}

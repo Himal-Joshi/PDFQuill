@@ -12,6 +12,47 @@ import { createPdfDocCache } from './pdfDocCache';
 
 configurePdfJsWorker(pdfjsLib);
 
+export interface FirstPagePreview {
+  dataUrl: string;
+  pageCount: number;
+  width: number;
+  height: number;
+}
+
+const firstPageCache = new WeakMap<File, Promise<FirstPagePreview>>();
+
+/**
+ * Render only page 1 of a PDF plus its page count using the shared cached doc pool.
+ * Cached per File object so reordering rows in Merge never re-parses or flickers.
+ */
+export function getFirstPagePreview(
+  file: File,
+  maxWidth = 112,
+): Promise<FirstPagePreview> {
+  const cached = firstPageCache.get(file);
+  if (cached) return cached;
+
+  const task = (async () => {
+    const pdf = await acquirePdfDocument(file);
+    try {
+      const pageCount = pdf.numPages;
+      const result = await renderPageToObjectUrl(pdf, 1, maxWidth, 0.72);
+      return {
+        dataUrl: result.url,
+        pageCount,
+        width: result.width,
+        height: result.height,
+      };
+    } finally {
+      await releasePdfDocument(file);
+    }
+  })();
+
+  firstPageCache.set(file, task);
+  task.catch(() => firstPageCache.delete(file));
+  return task;
+}
+
 export interface PageThumbnail {
   /** 1-based page number */
   pageNumber: number;

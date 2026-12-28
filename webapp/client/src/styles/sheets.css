@@ -1,0 +1,778 @@
+/* PDFQuill — Working Paper Desk sheets, animations, dialogs, tooltips & stamps */
+
+/* ==========================================================================
+   ToolSheet (bespoke inline SVG paper sheets for all 23 tools)
+   Plays forward ONCE on hover / focus-visible / active tap / data-active,
+   and reverses smoothly on leave.
+   ========================================================================== */
+
+.tool-sheet {
+  display: block;
+  overflow: visible;
+  color: var(--ink-text);
+  flex-shrink: 0;
+}
+
+.tool-sheet-anim {
+  transition:
+    transform var(--duration-sheet) var(--ease-paper),
+    opacity var(--duration-sheet) var(--ease-paper),
+    stroke-dashoffset var(--duration-sheet) var(--ease-paper),
+    fill var(--duration-control) var(--ease-paper),
+    stroke var(--duration-control) var(--ease-paper);
+  will-change: transform, opacity;
+}
+
+/* Shared resting & active trigger shorthand */
+/* --- 1. Merge: two offset sheets slide together into one crisp stack --- */
+.tool-sheet .sheet-merge-back {
+  transform: translate(-3.5px, -2.5px);
+}
+.tool-sheet .sheet-merge-front {
+  transform: translate(3.5px, 2.5px);
+}
+.tool-sheet .sheet-merge-tick {
+  opacity: 0;
+  transform: scaleX(0.4);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-merge-back,
+.tool-sheet[data-active="true"] .sheet-merge-back,
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-merge-front,
+.tool-sheet[data-active="true"] .sheet-merge-front {
+  transform: translate(0, 0);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-merge-tick,
+.tool-sheet[data-active="true"] .sheet-merge-tick {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+/* --- 2. Split: splits along horizontal dotted perforation seam --- */
+.tool-sheet .sheet-split-top,
+.tool-sheet .sheet-split-bottom {
+  transform: translateY(0);
+}
+.tool-sheet .sheet-split-seam {
+  opacity: 0.7;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-split-top,
+.tool-sheet[data-active="true"] .sheet-split-top {
+  transform: translateY(-3.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-split-bottom,
+.tool-sheet[data-active="true"] .sheet-split-bottom {
+  transform: translateY(3.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-split-seam,
+.tool-sheet[data-active="true"] .sheet-split-seam {
+  opacity: 1;
+  stroke: var(--pencil-red);
+}
+
+/* --- 3. Compress: thick 3-layer stack presses thin vertically --- */
+.tool-sheet .sheet-compress-stack {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  transform: scaleY(1) translateY(0);
+}
+.tool-sheet .sheet-compress-arrow-top {
+  transform: translateY(-1.5px);
+  opacity: 0.65;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-compress-stack,
+.tool-sheet[data-active="true"] .sheet-compress-stack {
+  transform: scaleY(0.68) translateY(2px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-compress-arrow-top,
+.tool-sheet[data-active="true"] .sheet-compress-arrow-top {
+  transform: translateY(4px);
+  opacity: 1;
+}
+
+/* --- 4. Rotate: sheet turns 90deg smoothly around center --- */
+.tool-sheet .sheet-rotate-body {
+  transform-origin: 24px 28px;
+  transform: rotate(0deg);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-rotate-body,
+.tool-sheet[data-active="true"] .sheet-rotate-body {
+  transform: rotate(90deg);
+}
+
+/* --- 5. Organize: two miniature page tiles swap horizontally --- */
+.tool-sheet .sheet-org-a,
+.tool-sheet .sheet-org-b {
+  transform: translateX(0);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-org-a,
+.tool-sheet[data-active="true"] .sheet-org-a {
+  transform: translateX(13px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-org-b,
+.tool-sheet[data-active="true"] .sheet-org-b {
+  transform: translateX(-13px);
+}
+
+/* --- 6. Page numbers: ink badge `1` stamps down into bottom margin --- */
+.tool-sheet .sheet-pn-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translateY(-4px) scale(1.18);
+  opacity: 0.72;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-pn-badge,
+.tool-sheet[data-active="true"] .sheet-pn-badge {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+/* --- 7. Watermark: faint angled DRAFT bar glides across diagonally --- */
+.tool-sheet .sheet-wm-bar {
+  transform-origin: 24px 28px;
+  transform: translate(-5px, 3px) rotate(-26deg);
+  opacity: 0.55;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-wm-bar,
+.tool-sheet[data-active="true"] .sheet-wm-bar {
+  transform: translate(2px, -1px) rotate(-26deg);
+  opacity: 1;
+}
+
+/* --- 8. Flatten PDF: three offset layered sheets settle into one flat sheet --- */
+.tool-sheet .sheet-flat-back {
+  transform: translate(-4px, -4px);
+}
+.tool-sheet .sheet-flat-mid {
+  transform: translate(0, 0);
+}
+.tool-sheet .sheet-flat-top {
+  transform: translate(4px, 4px);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-flat-back,
+.tool-sheet[data-active="true"] .sheet-flat-back,
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-flat-mid,
+.tool-sheet[data-active="true"] .sheet-flat-mid,
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-flat-top,
+.tool-sheet[data-active="true"] .sheet-flat-top {
+  transform: translate(0, 0);
+}
+
+/* --- 9. Protect PDF: shackle closes firmly onto lock body --- */
+.tool-sheet .sheet-lock-shackle {
+  transform: translateY(-4.5px);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-lock-shackle,
+.tool-sheet[data-active="true"] .sheet-lock-shackle {
+  transform: translateY(0);
+}
+
+/* --- 10. Unlock PDF: shackle opens up --- */
+.tool-sheet .sheet-unlock-shackle {
+  transform: translateY(0);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-unlock-shackle,
+.tool-sheet[data-active="true"] .sheet-unlock-shackle {
+  transform: translateY(-4.5px);
+}
+
+/* --- 11. OCR: pen/scan stroke draws across text lines --- */
+.tool-sheet .sheet-ocr-stroke {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0.72;
+}
+.tool-sheet .sheet-ocr-stroke-2 {
+  transition-delay: 65ms;
+}
+.tool-sheet .sheet-ocr-stroke-3 {
+  transition-delay: 130ms;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ocr-stroke,
+.tool-sheet[data-active="true"] .sheet-ocr-stroke {
+  stroke-dashoffset: 0;
+}
+
+/* --- 12. OCR Extract: highlighted strokes draw across and lift right --- */
+.tool-sheet .sheet-extract-stroke {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0.65;
+}
+.tool-sheet .sheet-extract-stroke-2 {
+  transition-delay: 60ms;
+}
+.tool-sheet .sheet-extract-stroke-3 {
+  transition-delay: 120ms;
+}
+.tool-sheet .sheet-extract-block {
+  transform: translateX(0);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-extract-stroke,
+.tool-sheet[data-active="true"] .sheet-extract-stroke {
+  stroke-dashoffset: 0;
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-extract-block,
+.tool-sheet[data-active="true"] .sheet-extract-block {
+  transform: translateX(3.5px);
+}
+
+/* --- 13. Remove bg: cutout frame snaps in, veil fades to reveal checkerboard --- */
+.tool-sheet .sheet-rmbg-frame {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(1.12);
+  opacity: 0.7;
+}
+.tool-sheet .sheet-rmbg-veil {
+  opacity: 0.85;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-rmbg-frame,
+.tool-sheet[data-active="true"] .sheet-rmbg-frame {
+  transform: scale(1);
+  opacity: 1;
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-rmbg-veil,
+.tool-sheet[data-active="true"] .sheet-rmbg-veil {
+  opacity: 0;
+}
+
+/* --- 14. Compress image: 4 corner handles snap inward toward image frame --- */
+.tool-sheet .sheet-ci-tl,
+.tool-sheet .sheet-ci-tr,
+.tool-sheet .sheet-ci-bl,
+.tool-sheet .sheet-ci-br {
+  transform: translate(0, 0);
+}
+.tool-sheet .sheet-ci-inner {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(1);
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ci-tl,
+.tool-sheet[data-active="true"] .sheet-ci-tl {
+  transform: translate(2.5px, 2.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ci-tr,
+.tool-sheet[data-active="true"] .sheet-ci-tr {
+  transform: translate(-2.5px, 2.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ci-bl,
+.tool-sheet[data-active="true"] .sheet-ci-bl {
+  transform: translate(2.5px, -2.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ci-br,
+.tool-sheet[data-active="true"] .sheet-ci-br {
+  transform: translate(-2.5px, -2.5px);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-ci-inner,
+.tool-sheet[data-active="true"] .sheet-ci-inner {
+  transform: scale(0.86);
+}
+
+/* --- 15-23. Format conversions: top-right corner folds over & badge reveals --- */
+.tool-sheet .sheet-fold-flap {
+  transform-origin: 41px 6px;
+  transform: scale(0.65);
+}
+.tool-sheet .sheet-fold-crease {
+  opacity: 0.45;
+}
+.tool-sheet .sheet-badge {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: translateY(1px) scale(0.96);
+  opacity: 0.78;
+}
+
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-fold-flap,
+.tool-sheet[data-active="true"] .sheet-fold-flap {
+  transform: scale(1.12);
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-fold-crease,
+.tool-sheet[data-active="true"] .sheet-fold-crease {
+  opacity: 1;
+}
+:is(
+  .group:hover,
+  .group:focus-visible,
+  .group:active,
+  .tool-sheet-trigger:hover,
+  .tool-sheet-trigger:focus-visible,
+  .tool-sheet-trigger:active
+) .tool-sheet .sheet-badge,
+.tool-sheet[data-active="true"] .sheet-badge {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+/* ==========================================================================
+   DeskDialog (native top-layer modal, unfolds from anchorRect on desktop,
+   bottom sheet on mobile)
+   ========================================================================== */
+
+dialog.desk-dialog {
+  padding: 0;
+  border: 1px solid var(--paper-edge);
+  border-radius: var(--radius-paper);
+  background-color: var(--paper);
+  color: var(--ink-text);
+  box-shadow: var(--shadow-paper-lifted);
+  opacity: 0;
+  max-width: min(var(--desk-dialog-max, 560px), calc(100vw - 2rem));
+  width: calc(100vw - 2rem);
+  max-height: 90dvh;
+  overflow: hidden;
+
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease-paper);
+  transition-behavior: allow-discrete;
+}
+
+dialog.desk-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.desk-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.desk-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(16, 20, 38, 0);
+  transition-property: background-color, display, overlay;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease-paper);
+  transition-behavior: allow-discrete;
+}
+
+@media (min-width: 640px) {
+  dialog.desk-dialog {
+    margin: auto;
+    transform-origin: var(--desk-origin-x, 50%) var(--desk-origin-y, 50%);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    dialog.desk-dialog {
+      transform: scale(0.9);
+    }
+  }
+
+  dialog.desk-dialog[open]:where(:not([data-closing])) {
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(1);
+
+      @starting-style {
+        transform: scale(0.88);
+      }
+    }
+
+    &::backdrop {
+      background-color: rgba(16, 20, 38, 0.42);
+
+      @starting-style {
+        background-color: rgba(16, 20, 38, 0);
+      }
+    }
+  }
+}
+
+@media (max-width: 639.98px) {
+  dialog.desk-dialog {
+    position: fixed;
+    inset: auto 0 0 0;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    max-height: 90dvh;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: var(--radius-paper) var(--radius-paper) 0 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    dialog.desk-dialog {
+      transform: translateY(24px);
+    }
+  }
+
+  dialog.desk-dialog[open]:where(:not([data-closing])) {
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(0);
+
+      @starting-style {
+        transform: translateY(28px);
+      }
+    }
+
+    &::backdrop {
+      background-color: rgba(16, 20, 38, 0.42);
+
+      @starting-style {
+        background-color: rgba(16, 20, 38, 0);
+      }
+    }
+  }
+}
+
+/* ==========================================================================
+   PaperToast timer hairline
+   ========================================================================== */
+
+@keyframes paper-toast-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.paper-toast-timer {
+  transform-origin: left center;
+  animation-name: paper-toast-shrink;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* ==========================================================================
+   MarginNoteTooltip
+   ========================================================================== */
+
+.margin-note-popover {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 150ms var(--ease-paper),
+    transform 150ms var(--ease-paper),
+    visibility 150ms var(--ease-paper);
+}
+
+.margin-note-popover[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+/* ==========================================================================
+   ProcessingTray sheets
+   ========================================================================== */
+
+.processing-sheet-token {
+  transition:
+    transform 240ms var(--ease-paper),
+    opacity 200ms var(--ease-paper);
+}
+
+/* ==========================================================================
+   InkStamp one-shot landing
+   ========================================================================== */
+
+@keyframes ink-stamp-land {
+  from {
+    opacity: 0;
+    transform: rotate(-4deg) scale(1.35);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-4deg) scale(1);
+  }
+}
+
+.ink-stamp-mark {
+  transform: rotate(-4deg);
+  animation: ink-stamp-land 260ms var(--ease-paper) both;
+}
+
+/* ==========================================================================
+   Reduced motion — static legible end states, no flying/rotating/scaling
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-sheet-anim {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .tool-sheet .sheet-rotate-body {
+    transform: rotate(0deg);
+  }
+
+  :is(
+    .group:hover,
+    .group:focus-visible,
+    .group:active,
+    .tool-sheet-trigger:hover,
+    .tool-sheet-trigger:focus-visible,
+    .tool-sheet-trigger:active
+  ) .tool-sheet .sheet-rotate-body,
+  .tool-sheet[data-active="true"] .sheet-rotate-body {
+    transform: rotate(0deg);
+  }
+
+  dialog.desk-dialog,
+  dialog.desk-dialog::backdrop {
+    transition-duration: 100ms;
+  }
+
+  .paper-toast-timer {
+    animation: none;
+    opacity: 0.35;
+  }
+
+  .margin-note-popover {
+    transition: opacity 100ms ease;
+    transform: none !important;
+  }
+
+  .processing-sheet-token {
+    transition: none;
+  }
+
+  .ink-stamp-mark {
+    animation: none;
+    opacity: 1;
+    transform: rotate(-4deg) scale(1);
+  }
+}

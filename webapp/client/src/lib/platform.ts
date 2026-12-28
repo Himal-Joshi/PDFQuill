@@ -5,7 +5,7 @@
  */
 
 export const isNative = (): boolean => {
-  return typeof window !== 'undefined' && !!(window as any).__TAURI_INTERNALS__;
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
 
 export const isMobile = (): boolean => {

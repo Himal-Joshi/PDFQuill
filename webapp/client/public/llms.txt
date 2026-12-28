@@ -1,0 +1,42 @@
+# PDFQuill
+
+> Free, privacy-first PDF and image toolkit that processes files locally in your browser using WebAssembly and JavaScript.
+
+PDFQuill offers 23 tools for editing, compressing, converting, and extracting content from PDFs and images. Except for PDF to Markdown (which sends the selected PDF up to 4.5 MB to `/api/pdf_to_md`), every tool runs client-side on the user's device.
+
+## Edit & organize
+- [Merge PDF](https://pdfquill.vercel.app/tool/merge): Combine two or more PDFs in custom order with page-1 previews.
+- [Split PDF](https://pdfquill.vercel.app/tool/split): Extract page ranges, split individual pages, or separate color from black-and-white pages (sign-in required for color split).
+- [Rotate PDF](https://pdfquill.vercel.app/tool/rotate): Rotate all or specific pages by 90, 180, or 270 degrees.
+- [Watermark PDF](https://pdfquill.vercel.app/tool/watermark): Stamp text or image watermarks on every page (sign-in required).
+- [Page numbers](https://pdfquill.vercel.app/tool/page-numbers): Add bottom-center page numbers.
+- [Organize pages](https://pdfquill.vercel.app/tool/organize): Reorder or delete pages visually.
+- [Flatten PDF](https://pdfquill.vercel.app/tool/flatten-pdf): Rasterize pages to flatten forms and annotations.
+- [Lock PDF](https://pdfquill.vercel.app/tool/protect-pdf): Encrypt a PDF with AES-256 password protection.
+- [Unlock PDF](https://pdfquill.vercel.app/tool/unlock-pdf): Remove password protection when you have the password (sign-in required).
+
+## Convert & compress
+- [Compress PDF](https://pdfquill.vercel.app/tool/compress): Reduce PDF file size with low, medium, or strong compression.
+- [Images to PDF](https://pdfquill.vercel.app/tool/convert): Combine PNG or JPG images into one PDF.
+- [PDF to image](https://pdfquill.vercel.app/tool/pdf-to-image): Export PDF pages as high-resolution PNG images.
+- [Compress image](https://pdfquill.vercel.app/tool/compress-image): Reduce image size with quality and scale controls.
+- [HTML to PDF](https://pdfquill.vercel.app/tool/html-to-pdf): Convert HTML files or pasted markup into a PDF.
+- [SVG to PNG](https://pdfquill.vercel.app/tool/svg-to-png): Convert vector SVG files to PNG up to 5x scale.
+- [PDF to Markdown](https://pdfquill.vercel.app/tool/pdf-to-markdown): Convert PDFs up to 4.5 MB into structured Markdown (uses `/api/pdf_to_md`).
+- [JPG to PNG](https://pdfquill.vercel.app/tool/jpg-to-png): Convert JPG or WebP images to lossless PNG.
+- [PNG to JPG](https://pdfquill.vercel.app/tool/png-to-jpg): Convert PNG images to JPG on a white background.
+- [Convert to WebP](https://pdfquill.vercel.app/tool/image-to-webp): Convert JPG or PNG images to WebP.
+- [WebP to JPG](https://pdfquill.vercel.app/tool/webp-to-jpg): Convert WebP images to JPG.
+
+## AI & extraction
+- [Background remover](https://pdfquill.vercel.app/tool/remove-bg): Remove image backgrounds locally in the browser with AI.
+- [OCR — make searchable](https://pdfquill.vercel.app/tool/ocr): Add a selectable text layer to scanned PDFs (sign-in required).
+- [OCR — extract text](https://pdfquill.vercel.app/tool/ocr-extract): Extract text, tables (CSV), and QR codes from scanned PDFs (sign-in required).
+
+## Documentation & site info
+- [Documentation](https://pdfquill.vercel.app/docs)
+- [Solutions](https://pdfquill.vercel.app/solutions)
+- [Pricing](https://pdfquill.vercel.app/pricing)
+- [Privacy](https://pdfquill.vercel.app/privacy)
+- [Terms](https://pdfquill.vercel.app/terms)
+- [Source code on GitHub](https://github.com/Himal-Joshi/PDFQuill)

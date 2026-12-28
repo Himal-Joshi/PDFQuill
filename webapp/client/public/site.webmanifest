@@ -1,0 +1,26 @@
+{
+  "name": "PDFQuill",
+  "short_name": "PDFQuill",
+  "description": "Free, local-first PDF and image toolkit that runs in your browser.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#DCE3E1",
+  "theme_color": "#1D2F8F",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
