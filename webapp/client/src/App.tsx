@@ -53,7 +53,7 @@ import { PDFDocument } from 'pdf-lib';
 import {
   mergePdfs,
   splitPdf,
-  compressPdf,
+  compressPdfWithInfo,
   compressPdfToTargetSize,
   rotatePdf,
   watermarkPdf,
@@ -167,7 +167,7 @@ const tools: ToolConfig[] = [
   {
     id: 'compress',
     label: 'Compress PDF',
-    description: 'Reduce file size while optimizing for maximal PDF quality.',
+    description: 'Shrinks PDFs locally: lossless optimization first, with optional rasterization for scans.',
     endpoint: '/api/compress',
     icon: 'compress',
     lucideIcon: Minimize2,
@@ -649,6 +649,7 @@ function App() {
   const [error, setError] = useState('');
   const [splitMode, setSplitMode] = useState<'all' | 'range' | 'color'>('all');
   const [compressLevel, setCompressLevel] = useState<'low' | 'medium' | 'high'>('medium');
+  const [allowRasterizeTextPages, setAllowRasterizeTextPages] = useState(false);
   const [targetSizeEnabled, setTargetSizeEnabled] = useState(false);
   const [targetKb, setTargetKb] = useState(100);
   const [compressImageFormat, setCompressImageFormat] = useState<'jpeg' | 'webp'>('jpeg');
@@ -799,6 +800,7 @@ function App() {
     setCompressionStats(null);
     setTargetSizeEnabled(false);
     setTargetKb(100);
+    setAllowRasterizeTextPages(false);
     setCompressImageFormat('jpeg');
     setResizeDimsInput({ width: '', height: '' });
     setResizeUnit('px');
@@ -1325,29 +1327,32 @@ function App() {
       } else if (activeTool === 'split') {
         resultUrl = await splitPdf(files[0], splitMode, pageRange);
       } else if (activeTool === 'compress') {
+        const compressOpts = { allowRasterizeTextPages };
         if (targetSizeEnabled) {
           const targetBytes = Math.round(targetKb * 1024);
-          const result = await compressPdfToTargetSize(files[0], targetBytes);
+          const result = await compressPdfToTargetSize(files[0], targetBytes, undefined, undefined, compressOpts);
           resultUrl = result.url;
           setCompressionStats({
             originalBytes: result.originalBytes,
             outputBytes: result.outputBytes,
             targetReached: result.targetReached,
+            keptOriginal: result.keptOriginal,
+            textPreserved: result.textPreserved,
+            rasterizedPages: result.rasterizedPages,
             targetKb,
           });
         } else {
-          resultUrl = await compressPdf(files[0], compressLevel);
-          try {
-            const outBlob = await fetch(resultUrl).then((r) => r.blob());
-            setCompressionStats({
-              originalBytes: files[0].size,
-              outputBytes: outBlob.size,
-              targetReached: true,
-              targetKb: null,
-            });
-          } catch {
-            // Stats display is best-effort for preset mode
-          }
+          const result = await compressPdfWithInfo(files[0], compressLevel, undefined, undefined, compressOpts);
+          resultUrl = result.url;
+          setCompressionStats({
+            originalBytes: result.originalBytes,
+            outputBytes: result.outputBytes,
+            targetReached: true,
+            keptOriginal: result.keptOriginal,
+            textPreserved: result.textPreserved,
+            rasterizedPages: result.rasterizedPages,
+            targetKb: null,
+          });
         }
       } else if (activeTool === 'rotate') {
         resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages);
@@ -2276,6 +2281,8 @@ function App() {
                       setError={setError}
                       compressLevel={compressLevel}
                       setCompressLevel={setCompressLevelWithReset}
+                      allowRasterizeTextPages={allowRasterizeTextPages}
+                      setAllowRasterizeTextPages={setAllowRasterizeTextPages}
                       targetSizeEnabled={targetSizeEnabled}
                       setTargetSizeEnabled={setTargetSizeEnabledWithReset}
                       targetKb={targetKb}
@@ -2437,6 +2444,9 @@ function App() {
                             outputBytes={compressionStats.outputBytes}
                             targetReached={compressionStats.targetReached}
                             targetKb={compressionStats.targetKb}
+                            keptOriginal={compressionStats.keptOriginal}
+                            textPreserved={compressionStats.textPreserved}
+                            rasterizedPages={compressionStats.rasterizedPages}
                           />
                         )}
                       </motion.div>
@@ -2698,6 +2708,8 @@ type ToolOptionsProps = {
   setError: (msg: string) => void;
   compressLevel: 'low' | 'medium' | 'high';
   setCompressLevel: (value: 'low' | 'medium' | 'high') => void;
+  allowRasterizeTextPages: boolean;
+  setAllowRasterizeTextPages: (value: boolean) => void;
   targetSizeEnabled: boolean;
   setTargetSizeEnabled: (value: boolean) => void;
   targetKb: number;
@@ -2758,6 +2770,8 @@ function ToolOptions({
   files,
   compressLevel,
   setCompressLevel,
+  allowRasterizeTextPages,
+  setAllowRasterizeTextPages,
   targetSizeEnabled,
   setTargetSizeEnabled,
   targetKb,
@@ -2832,32 +2846,45 @@ function ToolOptions({
           <Field label="Compression Level">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {[
-                { id: 'low', label: 'Low', reduction: '~10-20% smaller' },
-                { id: 'medium', label: 'Medium', reduction: '~30-50% smaller' },
-                { id: 'high', label: 'High', reduction: '~60-80% smaller' },
+                { id: 'low', label: 'Low', reduction: 'Lossless first; high-quality JPEG for scans' },
+                { id: 'medium', label: 'Medium', reduction: 'Lossless first; balanced JPEG for scans' },
+                { id: 'high', label: 'High', reduction: 'Lossless first; compact JPEG for scans' },
               ].map((option) => (
                 <button
                   key={option.id}
                   type="button"
                   onClick={() => setCompressLevel(option.id as 'low' | 'medium' | 'high')}
                   className={cn(
-                    'rounded-xl border-2 py-4 px-2 flex flex-col items-center justify-center transition-all duration-200 text-center',
+                    'rounded-xl border-2 py-4 px-2 flex flex-col items-center justify-center transition-[border-color,background-color] duration-200 text-center',
                     compressLevel === option.id
                       ? 'border-primary bg-primary/5 text-primary shadow-inner'
                       : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
                   )}
                 >
                   <span className="text-sm font-bold">{option.label}</span>
-                  <span className="text-xs font-medium opacity-70 mt-1">{option.reduction}</span>
+                  <span className="text-[11px] font-medium opacity-75 mt-1 leading-snug">{option.reduction}</span>
                 </button>
               ))}
             </div>
           </Field>
         ) : (
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Automatically optimizes PDF page scale and JPEG quality locally to meet your target size.
+            Tries lossless structural optimization first. If still over your target size, compresses image-only scanned pages (or text pages if you allow it below) and never returns a file larger than the input.
           </p>
         )}
+
+        <label className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/25 p-3 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowRasterizeTextPages}
+            onChange={(e) => setAllowRasterizeTextPages(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-amber-400 text-primary focus:ring-primary"
+          />
+          <span className="text-slate-700 dark:text-slate-300 leading-relaxed">
+            <strong className="font-semibold text-slate-900 dark:text-white">Allow rasterizing text pages</strong>
+            {' '}— Converts pages with selectable text into JPEG images for maximum size reduction. This removes selectable text and links. Leave off to keep text intact (image-only scans are still compressed automatically).
+          </span>
+        </label>
 
         {files.length > 0 && (
           <div className="text-sm text-center font-medium text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 py-3 rounded-xl border border-slate-100 dark:border-slate-800">
@@ -4429,15 +4456,16 @@ function DocsView() {
         return (
           <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
             <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Reduce large PDF sizes to make them email-friendly and optimized for web uploads. PDFQuill balances size savings with image clarity.
+              Reduce PDF sizes locally in your browser without sacrificing selectable text by default. PDFQuill runs a lossless structural pass first and never returns a file larger than your input.
             </p>
 
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Compression Profiles</h3>
+            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">How Compression Works</h3>
             <div className="space-y-4">
               {[
-                { name: 'Low Compression (High Quality)', desc: 'Saves around 10-20% space. It strips redundant page layouts and metadata, but preserves original high-resolution photo dimensions.' },
-                { name: 'Medium Compression (Recommended)', desc: 'Saves around 40-60% space. It rescales larger photos to 150 DPI and applies intelligent JPEG compression. Best for general documents and slide shares.' },
-                { name: 'High Compression (Low Quality)', desc: 'Saves up to 80% space. It aggressively compresses photos to 72 DPI and downsamples all embedded visual assets. Best for plain text drafts and invoices.' },
+                { name: '1. Lossless Structure Pass (qpdf)', desc: 'Runs locally in a Web Worker using object stream generation, flate recompression (level 9), and linearization. Keeps all selectable text, vector graphics, and links intact.' },
+                { name: '2. Image-Only Scan Detection', desc: 'Pages with embedded images and virtually no text (scanned PDFs) are compressed as JPEG using your selected preset (Low: 1.6x / 85%, Medium: 1.25x / 68%, High: 0.9x / 48%).' },
+                { name: '3. Opt-In Text Page Rasterization', desc: 'Mixed or text-heavy pages are kept crisp and searchable unless you explicitly enable "Allow rasterizing text pages", which flattens those pages into JPEGs.' },
+                { name: '4. Size-Safety Guarantee', desc: 'Every candidate is compared against the original file size. If optimization does not shrink the PDF, PDFQuill returns the original file unchanged.' },
               ].map((p) => (
                 <div key={p.name} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800/40">
                   <h5 className="font-bold text-slate-900 dark:text-white mb-1">{p.name}</h5>

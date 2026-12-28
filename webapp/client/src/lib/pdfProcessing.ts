@@ -11,9 +11,17 @@ import {
   runOrganizePdf,
   runAssembleImagesToPdf,
   runZipEntries,
+  runReplacePagesWithJpegs,
   runAnalyzeColorRatio,
 } from './pdfWorkerClient.ts';
-import { throwIfAborted, toOwnedArrayBuffer } from './pdfWorkerCore.ts';
+import {
+  throwIfAborted,
+  toOwnedArrayBuffer,
+  pickBestCompressionCandidate,
+  shouldRasterizePage,
+  type CompressionCandidate,
+  type CompressionMethod,
+} from './pdfWorkerCore.ts';
 
 export type { PdfProgressInfo } from './pdfWorkerCore.ts';
 export type PdfProgressHandler = (percent: number, info?: PdfProgressInfo) => void;
@@ -183,7 +191,16 @@ export type TargetCompressionResult = {
   originalBytes: number;
   outputBytes: number;
   targetReached: boolean;
+  keptOriginal?: boolean;
+  method?: CompressionMethod;
+  rasterizedPages?: number;
+  textPreserved?: boolean;
 };
+
+export interface CompressPdfOptions {
+  /** Allow rasterizing pages that contain selectable text (destroys text/links). Default false. */
+  allowRasterizeTextPages?: boolean;
+}
 
 export function buildPdfCompressionLadder(): Array<{ scale: number; quality: number }> {
   return [
@@ -248,51 +265,250 @@ async function renderPdfWithSettings(
   return runAssembleImagesToPdf(rendered, true, undefined, signal);
 }
 
+async function tryQpdfLosslessOptimize(
+  inputBytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer | null> {
+  throwIfAborted(signal);
+  if (typeof Worker === 'undefined') return null;
+
+  let runner: Awaited<ReturnType<typeof createBrowserQpdfRunner>> | null = null;
+  const onAbort = () => {
+    void runner?.destroy().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    runner = await createBrowserQpdfRunner({ timeoutMs: 120000 });
+    throwIfAborted(signal);
+    const result = await runner.runOne({
+      input: inputBytes,
+      inputName: 'input.pdf',
+      outputName: 'output.pdf',
+      args: [
+        '--object-streams=generate',
+        '--compress-streams=y',
+        '--recompress-flate',
+        '--compression-level=9',
+        '--linearize',
+        'input.pdf',
+        'output.pdf',
+      ],
+    });
+    throwIfAborted(signal);
+    return toOwnedArrayBuffer(result);
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new DOMException('Operation cancelled', 'AbortError');
+    }
+    console.warn('Lossless qpdf optimization skipped:', err);
+    return null;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (runner) {
+      await runner.destroy().catch(() => {});
+    }
+  }
+}
+
+async function detectRasterizePages(
+  pdf: PdfDocumentProxy,
+  pdfjsLib: typeof PdfjsTypes,
+  allowRasterizeTextPages: boolean,
+  signal?: AbortSignal,
+): Promise<number[]> {
+  if (allowRasterizeTextPages) {
+    return Array.from({ length: pdf.numPages }, (_, i) => i + 1);
+  }
+
+  const imageOpsSet = new Set<number>([
+    pdfjsLib.OPS.paintImageXObject,
+    pdfjsLib.OPS.paintInlineImageXObject,
+    pdfjsLib.OPS.paintImageXObjectRepeat,
+  ].filter((v): v is number => typeof v === 'number'));
+
+  const pagesToRasterize: number[] = [];
+  for (let i = 1; i <= pdf.numPages; i += 1) {
+    throwIfAborted(signal);
+    const page = await pdf.getPage(i);
+    try {
+      const [textContent, opList] = await Promise.all([
+        page.getTextContent(),
+        page.getOperatorList(),
+      ]);
+      let textChars = 0;
+      for (const item of textContent.items) {
+        if ('str' in item && item.str) {
+          textChars += item.str.trim().length;
+          if (textChars >= 20) break;
+        }
+      }
+      let imageOps = 0;
+      if (textChars < 20) {
+        for (let k = 0; k < opList.fnArray.length; k += 1) {
+          if (imageOpsSet.has(opList.fnArray[k])) {
+            imageOps += 1;
+            break;
+          }
+        }
+      }
+      if (shouldRasterizePage({ imageOps, textChars }, false)) {
+        pagesToRasterize.push(i);
+      }
+    } finally {
+      try { page.cleanup(); } catch { /* ignore */ }
+    }
+    if (i % 10 === 0) await yieldToMain();
+  }
+  return pagesToRasterize;
+}
+
+async function renderSelectiveRasterPdf(
+  pdf: PdfDocumentProxy,
+  sourceBuffer: ArrayBuffer,
+  pages1Based: number[],
+  scale: number,
+  quality: number,
+  onPageProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  if (pages1Based.length === pdf.numPages) {
+    return renderPdfWithSettings(pdf, scale, quality, undefined, onPageProgress, signal);
+  }
+  const replacements: { pageIndex: number; jpegBuffer: ArrayBuffer; width: number; height: number }[] = [];
+  for (let idx = 0; idx < pages1Based.length; idx += 1) {
+    throwIfAborted(signal);
+    const pageNum = pages1Based[idx];
+    const page = await pdf.getPage(pageNum);
+    const unscaled = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale });
+    const canvas = createRenderCanvas(viewport.width, viewport.height);
+    try {
+      const ctx = get2dContext(canvas);
+      if (!ctx) throw new Error('Could not create canvas context');
+      await page.render({
+        canvasContext: ctx as CanvasRenderingContext2D,
+        viewport,
+        canvas: canvas as HTMLCanvasElement,
+      }).promise;
+      const blob = await renderCanvasToBlob(canvas, 'image/jpeg', quality);
+      replacements.push({
+        pageIndex: pageNum - 1,
+        jpegBuffer: await blob.arrayBuffer(),
+        width: unscaled.width,
+        height: unscaled.height,
+      });
+    } finally {
+      releaseRenderCanvas(canvas);
+      try { page.cleanup(); } catch { /* ignore */ }
+    }
+    onPageProgress?.(idx + 1, pages1Based.length);
+    await yieldToMain();
+  }
+  return runReplacePagesWithJpegs(sourceBuffer, replacements, undefined, signal);
+}
+
+export async function compressPdfWithInfo(
+  file: File,
+  level: 'low' | 'medium' | 'high' = 'medium',
+  onProgress?: PdfProgressHandler,
+  signal?: AbortSignal,
+  options: CompressPdfOptions = {},
+): Promise<TargetCompressionResult> {
+  const allowRasterizeTextPages = Boolean(options.allowRasterizeTextPages);
+  let scale = 1.25;
+  let quality = 0.68;
+
+  if (level === 'low') {
+    scale = 1.6;
+    quality = 0.85;
+  } else if (level === 'medium') {
+    scale = 1.25;
+    quality = 0.68;
+  } else if (level === 'high') {
+    scale = 0.9;
+    quality = 0.48;
+  }
+
+  throwIfAborted(signal);
+  const originalBuffer = await file.arrayBuffer();
+  const candidates: CompressionCandidate[] = [];
+
+  // Pass 1: structure-preserving lossless optimization via qpdf (preserves selectable text & links)
+  onProgress?.(10, { stage: 'Optimizing structure (lossless)', percent: 10 });
+  const qpdfBuffer = await tryQpdfLosslessOptimize(new Uint8Array(originalBuffer.slice(0)), signal);
+  if (qpdfBuffer) {
+    candidates.push({ method: 'qpdf', bytes: qpdfBuffer, rasterizedPages: 0 });
+  }
+
+  // Pass 2: inspect page composition; rasterize only image-only scans (or all pages if opted in)
+  onProgress?.(25, { stage: 'Inspecting pages', percent: 25 });
+  const pdfjsLib = await getPdfJs();
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(originalBuffer.slice(0)) });
+  const pdf = await loadingTask.promise;
+
+  try {
+    const pagesToRasterize = await detectRasterizePages(pdf, pdfjsLib, allowRasterizeTextPages, signal);
+    if (pagesToRasterize.length > 0) {
+      const isFull = pagesToRasterize.length === pdf.numPages;
+      const baseBuffer = qpdfBuffer ?? originalBuffer.slice(0);
+      const rasterBuffer = await renderSelectiveRasterPdf(
+        pdf,
+        baseBuffer,
+        pagesToRasterize,
+        scale,
+        quality,
+        (done, total) => {
+          if (total > 0) {
+            const pct = 30 + Math.round((done / total) * 60);
+            onProgress?.(pct, {
+              stage: isFull ? 'Compressing pages' : 'Compressing image-only pages',
+              current: done,
+              total,
+              percent: pct,
+            });
+          }
+        },
+        signal,
+      );
+      candidates.push({
+        method: isFull ? 'raster' : 'selective-raster',
+        bytes: rasterBuffer,
+        rasterizedPages: pagesToRasterize.length,
+      });
+    }
+  } finally {
+    await Promise.resolve(loadingTask.destroy()).catch(() => {});
+  }
+
+  const picked = pickBestCompressionCandidate(originalBuffer.byteLength, candidates);
+  const outBlob = picked.keptOriginal
+    ? new Blob([originalBuffer], { type: 'application/pdf' })
+    : new Blob([picked.bytes!], { type: 'application/pdf' });
+  onProgress?.(100, { stage: 'Complete', percent: 100 });
+
+  return {
+    url: URL.createObjectURL(outBlob),
+    extension: 'pdf',
+    originalBytes: originalBuffer.byteLength,
+    outputBytes: outBlob.size,
+    targetReached: true,
+    keptOriginal: picked.keptOriginal,
+    method: picked.method,
+    rasterizedPages: picked.rasterizedPages,
+    textPreserved: picked.method === 'original' || picked.method === 'qpdf' || !allowRasterizeTextPages,
+  };
+}
+
 export async function compressPdf(
   file: File,
   level: 'low' | 'medium' | 'high' = 'medium',
   onProgress?: PdfProgressHandler,
   signal?: AbortSignal,
+  options: CompressPdfOptions = {},
 ): Promise<string> {
-  let scale = 1.5;
-  let quality = 0.8;
-
-  if (level === 'low') {
-    scale = 2.0;
-    quality = 0.9;
-  } else if (level === 'medium') {
-    scale = 1.5;
-    quality = 0.7;
-  } else if (level === 'high') {
-    scale = 1.0;
-    quality = 0.5;
-  }
-
-  throwIfAborted(signal);
-  const bytes = await file.arrayBuffer();
-  const pdfjsLib = await getPdfJs();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
-  const pdf = await loadingTask.promise;
-
-  try {
-    const outBuffer = await renderPdfWithSettings(
-      pdf,
-      scale,
-      quality,
-      undefined,
-      (done, total) => {
-        if (total > 0) {
-          const pct = Math.round((done / total) * 90);
-          onProgress?.(pct, { stage: 'Rendering pages', current: done, total, percent: pct });
-        }
-      },
-      signal,
-    );
-    onProgress?.(100, { stage: 'Complete', percent: 100 });
-    return URL.createObjectURL(new Blob([outBuffer], { type: 'application/pdf' }));
-  } finally {
-    await Promise.resolve(loadingTask.destroy()).catch(() => {});
-  }
+  const result = await compressPdfWithInfo(file, level, onProgress, signal, options);
+  return result.url;
 }
 
 export async function compressPdfToTargetSize(
@@ -300,147 +516,153 @@ export async function compressPdfToTargetSize(
   targetBytes: number,
   onProgress?: PdfProgressHandler,
   signal?: AbortSignal,
+  options: CompressPdfOptions = {},
 ): Promise<TargetCompressionResult> {
+  const allowRasterizeTextPages = Boolean(options.allowRasterizeTextPages);
   throwIfAborted(signal);
-  const bytes = await file.arrayBuffer();
-  const pdfjsLib = await getPdfJs();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
-  const pdf = await loadingTask.promise;
+  const originalBuffer = await file.arrayBuffer();
+  const candidates: CompressionCandidate[] = [];
 
-  try {
-    const totalPages = pdf.numPages;
-    const ladder = buildPdfCompressionLadder();
-    onProgress?.(5, { stage: 'Analyzing document', percent: 5 });
-
-    if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
-      const lowest = ladder[ladder.length - 1];
-      const outBuffer = await renderPdfWithSettings(
-        pdf,
-        lowest.scale,
-        lowest.quality,
-        undefined,
-        (done, total) => {
-          if (total > 0) {
-            const pct = 5 + Math.round((done / total) * 90);
-            onProgress?.(pct, { stage: 'Compressing pages', current: done, total, percent: pct });
-          }
-        },
-        signal,
-      );
-      const blob = new Blob([outBuffer], { type: 'application/pdf' });
+  // Pass 1: lossless qpdf optimization first
+  onProgress?.(8, { stage: 'Optimizing structure (lossless)', percent: 8 });
+  const qpdfBuffer = await tryQpdfLosslessOptimize(new Uint8Array(originalBuffer.slice(0)), signal);
+  if (qpdfBuffer) {
+    candidates.push({ method: 'qpdf', bytes: qpdfBuffer, rasterizedPages: 0 });
+    if (Number.isFinite(targetBytes) && targetBytes > 0 && qpdfBuffer.byteLength <= targetBytes && qpdfBuffer.byteLength < originalBuffer.byteLength) {
+      const blob = new Blob([qpdfBuffer], { type: 'application/pdf' });
       onProgress?.(100, { stage: 'Complete', percent: 100 });
       return {
         url: URL.createObjectURL(blob),
         extension: 'pdf',
-        originalBytes: file.size,
+        originalBytes: originalBuffer.byteLength,
         outputBytes: blob.size,
-        targetReached: false,
+        targetReached: true,
+        keptOriginal: false,
+        method: 'qpdf',
+        rasterizedPages: 0,
+        textPreserved: true,
       };
     }
+  }
 
-    let bestIndex = ladder.length - 1;
-    let fullRenderCache: Map<number, ArrayBuffer> | null = null;
-    const maxSteps = Math.ceil(Math.log2(ladder.length)) + 1;
+  const pdfjsLib = await getPdfJs();
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(originalBuffer.slice(0)) });
+  const pdf = await loadingTask.promise;
 
-    if (totalPages > 3) {
-      const midPage = Math.ceil(totalPages / 2);
-      const samplePages = Array.from(new Set([1, midPage, totalPages]));
-      const sampleTarget = (targetBytes / totalPages) * samplePages.length;
+  try {
+    const totalPages = pdf.numPages;
+    onProgress?.(18, { stage: 'Inspecting pages', percent: 18 });
+    const pagesToRasterize = await detectRasterizePages(pdf, pdfjsLib, allowRasterizeTextPages, signal);
 
-      let low = 0;
-      let high = ladder.length - 1;
-      let searchStep = 0;
+    if (pagesToRasterize.length > 0) {
+      const ladder = buildPdfCompressionLadder();
+      const isFull = pagesToRasterize.length === totalPages;
+      const baseBuffer = qpdfBuffer ?? originalBuffer.slice(0);
+      let chosenBuffer: ArrayBuffer;
 
-      while (low <= high) {
-        throwIfAborted(signal);
-        const mid = Math.floor((low + high) / 2);
-        const candidate = ladder[mid];
-        const sampleBytes = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality, samplePages, undefined, signal);
-        searchStep += 1;
-        const pct = 5 + Math.min(35, Math.round((searchStep / maxSteps) * 35));
-        onProgress?.(pct, { stage: 'Estimating quality', current: searchStep, total: maxSteps, percent: pct });
+      if (!Number.isFinite(targetBytes) || targetBytes <= 0) {
+        const lowest = ladder[ladder.length - 1];
+        chosenBuffer = await renderSelectiveRasterPdf(
+          pdf,
+          baseBuffer,
+          pagesToRasterize,
+          lowest.scale,
+          lowest.quality,
+          (done, total) => {
+            if (total > 0) {
+              const pct = 22 + Math.round((done / total) * 70);
+              onProgress?.(pct, { stage: 'Compressing pages', current: done, total, percent: pct });
+            }
+          },
+          signal,
+        );
+      } else {
+        let bestIndex = ladder.length - 1;
+        const maxSteps = Math.ceil(Math.log2(ladder.length)) + 1;
+        const samplePages = pagesToRasterize.length > 3
+          ? Array.from(new Set([pagesToRasterize[0], pagesToRasterize[Math.floor(pagesToRasterize.length / 2)], pagesToRasterize[pagesToRasterize.length - 1]]))
+          : pagesToRasterize;
+        const sampleTarget = (targetBytes / Math.max(1, pagesToRasterize.length)) * samplePages.length;
 
-        if (sampleBytes.byteLength <= sampleTarget) {
-          bestIndex = mid;
-          high = mid - 1;
-        } else {
-          low = mid + 1;
-        }
-      }
-    } else {
-      fullRenderCache = new Map();
-      let low = 0;
-      let high = ladder.length - 1;
-      let searchStep = 0;
-
-      while (low <= high) {
-        throwIfAborted(signal);
-        const mid = Math.floor((low + high) / 2);
-        const candidate = ladder[mid];
-        const rendered = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality, undefined, undefined, signal);
-        fullRenderCache.set(mid, rendered);
-        searchStep += 1;
-        const pct = 5 + Math.min(75, Math.round((searchStep / maxSteps) * 75));
-        onProgress?.(pct, { stage: 'Optimizing quality', current: searchStep, total: maxSteps, percent: pct });
-
-        if (rendered.byteLength <= targetBytes) {
-          bestIndex = mid;
-          high = mid - 1;
-        } else {
-          low = mid + 1;
-        }
-      }
-    }
-
-    let chosenBuffer: ArrayBuffer | undefined = fullRenderCache?.get(bestIndex);
-    if (!chosenBuffer) {
-      const candidate = ladder[bestIndex];
-      chosenBuffer = await renderPdfWithSettings(
-        pdf,
-        candidate.scale,
-        candidate.quality,
-        undefined,
-        (done, total) => {
-          if (total > 0) {
-            const pct = 40 + Math.round((done / total) * 45);
-            onProgress?.(pct, { stage: 'Rendering pages', current: done, total, percent: pct });
+        let low = 0;
+        let high = ladder.length - 1;
+        let searchStep = 0;
+        while (low <= high) {
+          throwIfAborted(signal);
+          const mid = Math.floor((low + high) / 2);
+          const candidate = ladder[mid];
+          const sampleBytes = await renderPdfWithSettings(pdf, candidate.scale, candidate.quality, samplePages, undefined, signal);
+          searchStep += 1;
+          const pct = 22 + Math.min(25, Math.round((searchStep / maxSteps) * 25));
+          onProgress?.(pct, { stage: 'Estimating quality', current: searchStep, total: maxSteps, percent: pct });
+          if (sampleBytes.byteLength <= sampleTarget) {
+            bestIndex = mid;
+            high = mid - 1;
+          } else {
+            low = mid + 1;
           }
-        },
-        signal,
-      );
-    }
+        }
 
-    let smallestBuffer = chosenBuffer;
-    let stepIndex = bestIndex;
-    while (chosenBuffer.byteLength > targetBytes && stepIndex < ladder.length - 1) {
-      throwIfAborted(signal);
-      stepIndex += 1;
-      const nextCandidate = ladder[stepIndex];
-      const nextBuffer = fullRenderCache?.get(stepIndex)
-        ?? await renderPdfWithSettings(pdf, nextCandidate.scale, nextCandidate.quality, undefined, undefined, signal);
-      if (nextBuffer.byteLength < smallestBuffer.byteLength) {
-        smallestBuffer = nextBuffer;
+        const candidate = ladder[bestIndex];
+        chosenBuffer = await renderSelectiveRasterPdf(
+          pdf,
+          baseBuffer,
+          pagesToRasterize,
+          candidate.scale,
+          candidate.quality,
+          (done, total) => {
+            if (total > 0) {
+              const pct = 48 + Math.round((done / total) * 40);
+              onProgress?.(pct, { stage: 'Compressing pages', current: done, total, percent: pct });
+            }
+          },
+          signal,
+        );
+
+        let stepIndex = bestIndex;
+        while (chosenBuffer.byteLength > targetBytes && stepIndex < ladder.length - 1) {
+          throwIfAborted(signal);
+          stepIndex += 1;
+          const nextCandidate = ladder[stepIndex];
+          const nextBuffer = await renderSelectiveRasterPdf(pdf, baseBuffer, pagesToRasterize, nextCandidate.scale, nextCandidate.quality, undefined, signal);
+          if (nextBuffer.byteLength < chosenBuffer.byteLength) {
+            chosenBuffer = nextBuffer;
+          } else {
+            break;
+          }
+          const fraction = (stepIndex - bestIndex) / Math.max(1, ladder.length - 1 - bestIndex);
+          const pct = 88 + Math.round(fraction * 8);
+          onProgress?.(pct, { stage: 'Refining size', percent: pct });
+        }
       }
-      chosenBuffer = nextBuffer;
-      const fraction = (stepIndex - bestIndex) / Math.max(1, ladder.length - 1 - bestIndex);
-      const pct = 85 + Math.round(fraction * 10);
-      onProgress?.(pct, { stage: 'Refining size', percent: pct });
+
+      candidates.push({
+        method: isFull ? 'raster' : 'selective-raster',
+        bytes: chosenBuffer,
+        rasterizedPages: pagesToRasterize.length,
+      });
     }
-
-    const finalBuffer = chosenBuffer.byteLength <= targetBytes ? chosenBuffer : smallestBuffer;
-    const blob = new Blob([finalBuffer], { type: 'application/pdf' });
-    onProgress?.(100, { stage: 'Complete', percent: 100 });
-
-    return {
-      url: URL.createObjectURL(blob),
-      extension: 'pdf',
-      originalBytes: file.size,
-      outputBytes: blob.size,
-      targetReached: blob.size <= targetBytes,
-    };
   } finally {
     await Promise.resolve(loadingTask.destroy()).catch(() => {});
   }
+
+  const picked = pickBestCompressionCandidate(originalBuffer.byteLength, candidates);
+  const blob = picked.keptOriginal
+    ? new Blob([originalBuffer], { type: 'application/pdf' })
+    : new Blob([picked.bytes!], { type: 'application/pdf' });
+  onProgress?.(100, { stage: 'Complete', percent: 100 });
+
+  return {
+    url: URL.createObjectURL(blob),
+    extension: 'pdf',
+    originalBytes: originalBuffer.byteLength,
+    outputBytes: blob.size,
+    targetReached: Number.isFinite(targetBytes) && targetBytes > 0 ? blob.size <= targetBytes : false,
+    keptOriginal: picked.keptOriginal,
+    method: picked.method,
+    rasterizedPages: picked.rasterizedPages,
+    textPreserved: picked.method === 'original' || picked.method === 'qpdf' || !allowRasterizeTextPages,
+  };
 }
 
 export async function rotatePdf(

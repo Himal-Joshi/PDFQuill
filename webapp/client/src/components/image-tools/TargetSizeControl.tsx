@@ -15,6 +15,9 @@ export interface CompressionStatsBannerProps {
   outputBytes: number;
   targetReached: boolean;
   targetKb?: number | null;
+  keptOriginal?: boolean;
+  textPreserved?: boolean;
+  rasterizedPages?: number;
 }
 
 type SizeUnit = 'KB' | 'MB';
@@ -199,13 +202,20 @@ export function CompressionStatsBanner({
   outputBytes,
   targetReached,
   targetKb,
+  keptOriginal,
+  textPreserved,
+  rasterizedPages,
 }: CompressionStatsBannerProps) {
   const hasValidOriginal = Number.isFinite(originalBytes) && originalBytes > 0;
   const deltaPct = hasValidOriginal
     ? Math.round(((outputBytes - originalBytes) / originalBytes) * 100)
     : 0;
-  const isReduced = deltaPct <= 0;
-  const badgeLabel = isReduced ? `${deltaPct}% Saved` : `+${deltaPct}%`;
+  const isStrictlySmaller = outputBytes < originalBytes;
+  const badgeLabel = isStrictlySmaller
+    ? `${deltaPct}% Saved`
+    : keptOriginal || deltaPct === 0
+      ? 'Kept original'
+      : `+${deltaPct}%`;
 
   const formattedTarget =
     targetKb !== null && targetKb !== undefined && Number.isFinite(targetKb) && targetKb > 0
@@ -215,7 +225,7 @@ export function CompressionStatsBanner({
       : '';
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5" role="status" aria-live="polite">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-900/70">
         <div className="flex flex-wrap items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
           <span>
@@ -223,21 +233,37 @@ export function CompressionStatsBanner({
           </span>
           <ArrowRight size={14} aria-hidden="true" className="text-slate-400" />
           <span>
-            Compressed: <strong className="font-bold">{formatBytes(outputBytes)}</strong>
+            Output: <strong className="font-bold">{formatBytes(outputBytes)}</strong>
           </span>
         </div>
 
         <span
           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
-            isReduced
+            isStrictlySmaller
               ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-              : 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+              : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
           }`}
         >
-          {isReduced && <CheckCircle2 size={12} aria-hidden="true" />}
+          {isStrictlySmaller && <CheckCircle2 size={12} aria-hidden="true" />}
           {badgeLabel}
         </span>
       </div>
+
+      {keptOriginal && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+          Already optimized — kept the original file so it does not grow larger.
+        </div>
+      )}
+
+      {!keptOriginal && textPreserved !== undefined && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
+          {textPreserved
+            ? rasterizedPages && rasterizedPages > 0
+              ? `Selectable text preserved. Compressed ${rasterizedPages} image-only ${rasterizedPages === 1 ? 'page' : 'pages'}.`
+              : 'Lossless optimization applied — selectable text and links preserved.'
+            : `Rasterized ${rasterizedPages ?? 0} pages as JPEG (selectable text was flattened).`}
+        </div>
+      )}
 
       {!targetReached && (
         <div
@@ -246,8 +272,8 @@ export function CompressionStatsBanner({
         >
           <AlertCircle size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>
-            Requested target{formattedTarget} was smaller than the minimum lossless/readable floor,
-            so the smallest achievable file was generated.
+            Requested target{formattedTarget} could not be met without making the file unreadable
+            or flattening selectable text. Returned the smallest safe file.
           </span>
         </div>
       )}
