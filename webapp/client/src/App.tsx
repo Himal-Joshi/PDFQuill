@@ -3,8 +3,6 @@ import { useMemo, useState, useEffect, useCallback, useRef, type ChangeEvent, ty
 import {
   AlertCircle,
   CheckCircle,
-  ChevronUp,
-  ChevronDown,
   Copy,
   Download,
   FileCode2,
@@ -27,8 +25,6 @@ import {
   Type,
   Upload,
   ArrowLeft,
-  Moon,
-  Sun,
   Globe,
   FileMinus,
   Lock,
@@ -37,7 +33,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { PDFDocument } from 'pdf-lib';
@@ -51,6 +47,14 @@ import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
 import { isNative } from './lib/platform';
 
 import { generateThumbnails, getPageImage, type PageThumbnail } from './lib/pdfThumbnails';
+import { getToolById } from './data/tools';
+import { applyRouteSeo } from './lib/seo';
+import { PaperHeader } from './components/desk/PaperHeader';
+import { PaperFooter } from './components/desk/PaperFooter';
+import { HomeDesk } from './components/desk/HomeDesk';
+import { MergeWorkspace } from './components/desk/MergeWorkspace';
+import { NotFoundView } from './components/desk/NotFoundView';
+import { PaperToast, type ToastItem } from './components/desk/PaperToast';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -279,60 +283,93 @@ const tools: ToolConfig[] = [
   },
 ];
 
-type ViewType = 'main' | 'pricing' | 'solutions' | 'privacy' | 'terms' | 'login' | 'docs' | 'get-started';
+type ViewType = 'main' | 'pricing' | 'solutions' | 'privacy' | 'terms' | 'login' | 'docs' | 'get-started' | 'not-found';
 
-const getInitialState = () => {
-  if (typeof window === 'undefined') return { view: 'main' as ViewType, tool: null as Tool | null };
+const STATIC_VIEWS: ViewType[] = ['pricing', 'solutions', 'privacy', 'terms', 'login', 'docs', 'get-started'];
+
+const getInitialState = (): { view: ViewType; tool: Tool | null; pathname: string } => {
+  if (typeof window === 'undefined') return { view: 'main', tool: null, pathname: '/' };
   let path = window.location.pathname;
   if (path.length > 1 && path.endsWith('/')) {
     path = path.slice(0, -1);
   }
-  if (!path || path === '/') return { view: 'main' as ViewType, tool: null as Tool | null };
+  if (!path || path === '/') return { view: 'main', tool: null, pathname: '/' };
   if (path.startsWith('/tool/')) {
     const toolId = path.split('/')[2];
-    return { view: 'main' as ViewType, tool: (toolId || null) as Tool | null };
+    const valid = getToolById(toolId);
+    if (valid) {
+      return { view: 'main', tool: valid.id as Tool, pathname: path };
+    }
+    return { view: 'not-found', tool: null, pathname: path };
   }
   const viewName = path.slice(1) as ViewType;
-  return { view: viewName, tool: null as Tool | null };
+  if (STATIC_VIEWS.includes(viewName)) {
+    return { view: viewName, tool: null, pathname: path };
+  }
+  return { view: 'not-found', tool: null, pathname: path };
 };
 
 const navigate = (path: string) => {
   if (typeof window !== 'undefined') {
     window.history.pushState(null, '', path);
     window.dispatchEvent(new PopStateEvent('popstate'));
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }
 };
 
+function getTodayKey() {
+  return `pdfquill_usage_${new Date().toISOString().split('T')[0]}`;
+}
+
+function readTodayUsage(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    return parseInt(localStorage.getItem(getTodayKey()) || '0', 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 function App() {
-  const [view, setView] = useState<ViewType>(getInitialState().view);
-  const [activeTool, setActiveTool] = useState<Tool | null>(getInitialState().tool);
-  const [landingFile, setLandingFile] = useState<File | null>(null);
-  const [landingDragActive, setLandingDragActive] = useState(false);
+  const initialRoute = getInitialState();
+  const [view, setView] = useState<ViewType>(initialRoute.view);
+  const [activeTool, setActiveTool] = useState<Tool | null>(initialRoute.tool);
+  const [currentPath, setCurrentPath] = useState<string>(initialRoute.pathname);
+  const [landingFiles, setLandingFiles] = useState<File[]>([]);
+  const [landingError, setLandingError] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastItem | null>(null);
+  const [mergeSessionKey, setMergeSessionKey] = useState(0);
+  const [usedToday, setUsedToday] = useState<number>(() => readTodayUsage());
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const handlePopState = () => {
       const state = getInitialState();
       setView(state.view);
       setActiveTool(state.tool);
+      setCurrentPath(state.pathname);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
-  const [user, setUser] = useState<{ email: string; token: string } | null>(null);
 
   useEffect(() => {
-    if (isNative()) {
-      setUser({
-        email: 'offline-user@pdfquill.local',
-        token: 'offline-token'
-      });
-      return;
-    }
+    applyRouteSeo(currentPath, view, activeTool);
+  }, [currentPath, view, activeTool]);
+  const [user, setUser] = useState<{ email: string; token: string } | null>(() =>
+    isNative()
+      ? { email: 'offline-user@pdfquill.local', token: 'offline-token' }
+      : null,
+  );
+
+  useEffect(() => {
+    if (isNative()) return;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        setUser({ 
-          email: firebaseUser.email || '', 
-          token: await firebaseUser.getIdToken() 
+        setUser({
+          email: firebaseUser.email || '',
+          token: await firebaseUser.getIdToken(),
         });
       } else {
         setUser(null);
@@ -369,12 +406,14 @@ function App() {
   }, []);
 
   const logout = async () => {
+    localStorage.removeItem('user');
     await signOut(auth);
   };
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('theme');
-      if (saved) return saved === 'dark';
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
       return window.matchMedia('(prefers-color-scheme: dark)').matches;
     }
     return false;
@@ -382,16 +421,28 @@ function App() {
 
   useEffect(() => {
     const root = window.document.documentElement;
-    if (isDarkMode) {
-      root.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      root.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
+    root.classList.toggle('dark', isDarkMode);
+    root.classList.toggle('light', !isDarkMode);
   }, [isDarkMode]);
 
-  const toggleTheme = () => setIsDarkMode(!isDarkMode);
+  const toggleTheme = () => {
+    const targetDark = !isDarkMode;
+    setIsDarkMode(targetDark);
+    try {
+      const osDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (targetDark === osDark) {
+        localStorage.removeItem('theme');
+        if (meta) meta.setAttribute('content', 'light dark');
+      } else {
+        const value = targetDark ? 'dark' : 'light';
+        localStorage.setItem('theme', value);
+        if (meta) meta.setAttribute('content', value);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   // Workspace States
   const [files, setFiles] = useState<File[]>([]);
@@ -472,23 +523,45 @@ function App() {
     [activeTool],
   );
 
-  const selectTool = (tool: Tool) => {
+  const dailyLimit = isNative() ? Infinity : (user ? 10 : 2);
+
+  const consumeUsage = useCallback(() => {
+    const usageKey = getTodayKey();
+    const next = readTodayUsage() + 1;
+    try {
+      localStorage.setItem(usageKey, next.toString());
+    } catch {
+      // Ignore storage errors
+    }
+    setUsedToday(next);
+  }, []);
+
+  const selectTool = (tool: Tool, incomingFiles?: File[]) => {
     const toolConfig = tools.find((t) => t.id === tool);
     if (toolConfig?.requiresUser && !user) {
-      setError(`Please sign in with Google to use the ${toolConfig.label} feature.`);
+      const msg = `Sign in with Google to use ${toolConfig.label}. It is free and raises your daily limit to 10 runs.`;
+      setLandingError(msg);
+      setError(msg);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    setLandingError(null);
     setActiveTool(tool);
+    if (tool === 'merge') {
+      setMergeSessionKey((k) => k + 1);
+    }
     navigate(`/tool/${tool}`);
-    
-    if (landingFile) {
-      setFiles([landingFile]);
-      setLandingFile(null);
+
+    if (incomingFiles && incomingFiles.length > 0) {
+      setFiles(incomingFiles);
+      setLandingFiles([]);
+    } else if (landingFiles.length > 0) {
+      setFiles(landingFiles);
+      setLandingFiles([]);
     } else {
       setFiles([]);
     }
-    
+
     setDownloadUrl('');
     setDownloadUrls([]);
     setError('');
@@ -502,6 +575,63 @@ function App() {
     setImageQuality(0.75);
     setMarkdownResult(null);
   };
+
+  const handleSearchClick = () => {
+    if (view !== 'main' || activeTool !== null) {
+      navigate('/');
+      window.setTimeout(() => {
+        searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        searchInputRef.current?.focus();
+      }, 60);
+    } else {
+      searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      searchInputRef.current?.focus();
+    }
+  };
+
+  const handleNativeDownload = useCallback(async (url: string, defaultName: string) => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const { writeFile } = await import('@tauri-apps/plugin-fs');
+
+      const response = await fetch(url);
+      const blob = await response.blob();
+      const arrayBuffer = await blob.arrayBuffer();
+      const uint8Array = new Uint8Array(arrayBuffer);
+
+      const extension = defaultName.split('.').pop() || '*';
+      const savePath = await save({
+        defaultPath: defaultName,
+        filters: [{
+          name: extension.toUpperCase(),
+          extensions: [extension]
+        }]
+      });
+
+      if (savePath) {
+        await writeFile(savePath, uint8Array);
+      }
+    } catch (err) {
+      console.error('Error saving file natively:', err);
+      alert('Error saving file natively: ' + err);
+    }
+  }, []);
+
+  const handleDeskDownload = useCallback(
+    async (url: string, fileName: string) => {
+      if (isNative()) {
+        await handleNativeDownload(url, fileName);
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    },
+    [handleNativeDownload],
+  );
 
   const goHome = () => {
     navigate('/');
@@ -573,13 +703,15 @@ function App() {
   // Fetch high-res image when preview index changes
   useEffect(() => {
     if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) {
-      setHighResPreview(null);
+      Promise.resolve().then(() => setHighResPreview(null));
       return;
     }
-    
+
     let isMounted = true;
-    setIsLoadingPreview(true);
-    
+    Promise.resolve().then(() => {
+      if (isMounted) setIsLoadingPreview(true);
+    });
+
     getPageImage(files[0], thumbnails[previewIndex].pageNumber)
       .then((dataUrl) => {
         if (isMounted) {
@@ -591,7 +723,7 @@ function App() {
         console.error('Failed to load high-res preview:', err);
         if (isMounted) setIsLoadingPreview(false);
       });
-      
+
     return () => { isMounted = false; };
   }, [previewIndex, files, thumbnails]);
 
@@ -604,25 +736,6 @@ function App() {
       });
     };
   }, [processedPreviews]);
-
-  // Reorder helpers for merge
-  const moveFileUp = useCallback((index: number) => {
-    if (index === 0) return;
-    setFiles((prev) => {
-      const next = [...prev];
-      [next[index - 1], next[index]] = [next[index], next[index - 1]];
-      return next;
-    });
-  }, []);
-
-  const moveFileDown = useCallback((index: number) => {
-    setFiles((prev) => {
-      if (index >= prev.length - 1) return prev;
-      const next = [...prev];
-      [next[index], next[index + 1]] = [next[index + 1], next[index]];
-      return next;
-    });
-  }, []);
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     if (!event.target.files || event.target.files.length === 0) return;
@@ -662,34 +775,6 @@ function App() {
 
   const removeFile = (index: number) => {
     setFiles((currentFiles) => currentFiles.filter((_file, fileIndex) => fileIndex !== index));
-  };
-
-  const handleNativeDownload = async (url: string, defaultName: string) => {
-    try {
-      const { save } = await import('@tauri-apps/plugin-dialog');
-      const { writeFile } = await import('@tauri-apps/plugin-fs');
-
-      const response = await fetch(url);
-      const blob = await response.blob();
-      const arrayBuffer = await blob.arrayBuffer();
-      const uint8Array = new Uint8Array(arrayBuffer);
-
-      const extension = defaultName.split('.').pop() || '*';
-      const savePath = await save({
-        defaultPath: defaultName,
-        filters: [{
-          name: extension.toUpperCase(),
-          extensions: [extension]
-        }]
-      });
-
-      if (savePath) {
-        await writeFile(savePath, uint8Array);
-      }
-    } catch (err) {
-      console.error('Error saving file natively:', err);
-      alert('Error saving file natively: ' + err);
-    }
   };
 
   const processFile = async () => {
@@ -814,6 +899,7 @@ function App() {
       
       // Increment usage on success
       localStorage.setItem(usageKey, (currentUsage + 1).toString());
+      setUsedToday(currentUsage + 1);
     } catch (requestError: unknown) {
       if (requestError instanceof Error) {
         setError(requestError.message);
@@ -825,84 +911,44 @@ function App() {
     }
   };
 
-  const needsPageRange = activeTool === 'organize' || (activeTool === 'split' && splitMode === 'range') || (activeTool === 'rotate' && rotationMode === 'specific');
-  const canProcess = !loading && (!needsPageRange || pageRange.trim().length > 0 || rotationPages.trim().length > 0) && (files.length > 0 || (activeTool === 'html-to-pdf' && htmlContent.trim().length > 0));
-
-  const filteredTools = tools.filter(tool => {
-    if (!landingFile) return true;
-    const isImage = landingFile.type.startsWith('image/');
-    const isPdf = landingFile.type === 'application/pdf';
-    const isHtml = landingFile.type === 'text/html';
-    const isSvg = landingFile.type === 'image/svg+xml';
-    
-    if (isImage && !isSvg) return tool.acceptsImages;
-    if (isPdf) return !tool.acceptsImages || tool.id === 'pdf-to-image';
-    if (isSvg) return tool.id === 'svg-to-png';
-    if (isHtml) return tool.id === 'html-to-pdf';
-    return false;
-  });
-
-  const toolGroups = [
-    {
-      title: "Edit & Organize",
-      tools: filteredTools.filter(t => ['merge', 'split', 'rotate', 'watermark', 'page-numbers', 'organize', 'flatten-pdf', 'protect-pdf', 'unlock-pdf'].includes(t.id))
-    },
-    {
-      title: "Convert & Compress",
-      tools: filteredTools.filter(t => ['compress', 'convert', 'pdf-to-image', 'compress-image', 'html-to-pdf', 'svg-to-png', 'pdf-to-markdown', 'jpg-to-png', 'png-to-jpg', 'image-to-webp', 'webp-to-jpg'].includes(t.id))
-    },
-    {
-      title: "AI & Extraction",
-      tools: filteredTools.filter(t => ['remove-bg', 'ocr', 'ocr-extract'].includes(t.id))
-    }
-  ];
+  const hasRequiredRange =
+    activeTool === 'organize'
+      ? pageRange.trim().length > 0
+      : activeTool === 'split' && splitMode === 'range'
+        ? pageRange.trim().length > 0
+        : activeTool === 'rotate' && rotationMode === 'specific'
+          ? rotationPages.trim().length > 0
+          : true;
+  const canProcess =
+    !loading &&
+    hasRequiredRange &&
+    (files.length > 0 || (activeTool === 'html-to-pdf' && htmlContent.trim().length > 0));
 
   return (
-    <div className="min-h-screen selection:bg-primary/20 selection:text-primary">
-      {/* Top Navigation Bar */}
-      <nav className="fixed top-0 w-full z-50 glass">
-        <div className="flex justify-between items-center h-20 px-8 w-full">
-          <div className="flex items-center gap-3 cursor-pointer select-none group" onClick={goHome}>
-            <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center shadow-lg shadow-primary/20 group-hover:scale-105 transition-transform duration-300">
-              <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="PDFQuill" className="w-7 h-7 object-contain" />
-            </div>
-            <span className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              <span className="dark:text-white">PDF</span><span className="text-primary">Quill</span>
-            </span>
-          </div>
+    <MotionConfig reducedMotion="user">
+    <div className="flex min-h-dvh flex-col bg-[var(--desk)] text-[var(--ink-text)]">
+      <PaperHeader
+        activePath={currentPath}
+        isDarkMode={isDarkMode}
+        onToggleTheme={toggleTheme}
+        user={user}
+        onNavigate={(path) => {
+          setLandingError(null);
+          navigate(path);
+        }}
+        onLogout={logout}
+        onSearchClick={handleSearchClick}
+      />
 
-          <div className="hidden md:flex items-center gap-8">
-            <button onClick={goHome} className={cn("text-base font-semibold transition-colors duration-200", (activeTool === null && view === 'main') ? "text-primary" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100")}>Tools</button>
-            <button onClick={() => navigate('/pricing')} className={cn("text-base font-semibold transition-colors duration-200", view === 'pricing' ? "text-primary" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100")}>Pricing</button>
-            <button onClick={() => navigate('/solutions')} className={cn("text-base font-semibold transition-colors duration-200", view === 'solutions' ? "text-primary" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100")}>Solutions</button>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <button
-              onClick={toggleTheme}
-              className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all duration-200"
-              aria-label="Toggle theme"
-            >
-              {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
-            </button>
-            {user ? (
-              <div className="flex items-center gap-4">
-                <span className="text-base font-semibold text-slate-600 dark:text-slate-400 hidden sm:block">{user.email}</span>
-                <button onClick={logout} className="btn btn-ghost text-base">Logout</button>
-              </div>
-            ) : (
-              <>
-                <button onClick={() => navigate('/login')} className="hidden sm:block btn btn-ghost text-base">Login</button>
-                <button onClick={() => navigate('/get-started')} className="btn btn-primary text-base">Get Started</button>
-              </>
-            )}
-          </div>
-        </div>
-      </nav>
-
-      <main className="pt-20 pb-20 flex-1">
-        {view !== 'main' ? (
-          <div className={cn("px-6 py-20 mx-auto", view === 'docs' ? "max-w-7xl" : "max-w-4xl")}>
+      <main className="flex-1 pb-14">
+        {view === 'not-found' ? (
+          <NotFoundView
+            pathname={currentPath}
+            onNavigate={navigate}
+            onSelectTool={(toolId) => selectTool(toolId as Tool)}
+          />
+        ) : view !== 'main' ? (
+          <div className={cn("px-4 sm:px-6 lg:px-8 py-12 mx-auto", view === 'docs' ? "max-w-[1180px]" : "max-w-4xl")}>
             {view === 'pricing' && <PricingView user={user} />}
             {view === 'solutions' && <SolutionsView />}
             {view === 'privacy' && <PrivacyView />}
@@ -910,179 +956,59 @@ function App() {
             {view === 'login' && <LoginView onLogin={(u) => { setUser(u); navigate('/'); localStorage.setItem('user', JSON.stringify(u)); }} />}
             {view === 'docs' && <DocsView />}
             {view === 'get-started' && <GetStartedView />}
-            <button onClick={goHome} className="mt-12 btn btn-secondary">Back to Home</button>
+            <button type="button" onClick={goHome} className="mt-10 desk-btn desk-btn-secondary">Back to desk</button>
           </div>
         ) : activeTool === null ? (
-          // Landing View
-          <div className="flex flex-col">
-            {/* Hero Section */}
-            <section className="relative pt-20 pb-16 overflow-hidden">
-              <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-4xl h-96 bg-primary/10 blur-[120px] rounded-full -z-10 animate-pulse"></div>
-              <div className="px-6 max-w-7xl mx-auto text-center">
-                <motion.div
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.6 }}
-                >
-
-                  <h1 className="font-display text-4xl md:text-6xl lg:text-7xl font-extrabold text-slate-900 dark:text-white mb-6 tracking-tight leading-[1.1]">
-                    Professional PDF tools, <br className="hidden sm:block" />
-                    <span className="text-primary">beautifully simplified.</span>
-                  </h1>
-                  <p className="text-lg md:text-xl text-slate-600 dark:text-slate-400 max-w-2xl mx-auto mb-10 leading-relaxed">
-                    Merge, split, compress, and convert your documents with a premium toolkit designed for modern workflows. Fast, private, and 100% free.
-                  </p>
-                  
-                  <div className="flex flex-col sm:flex-row items-center justify-center gap-4 mb-12">
-                    <button onClick={() => document.getElementById('tools-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="btn btn-primary px-8 py-4 text-base w-full sm:w-auto">
-                      Explore All Tools
-                    </button>
-                    <button onClick={() => navigate('/docs')} className="btn btn-secondary px-8 py-4 text-base w-full sm:w-auto">
-                      View Documentation
-                    </button>
-                  </div>
-                  
-                  <div 
-                    className={cn(
-                      "w-full max-w-2xl mx-auto p-8 min-h-[200px] flex flex-col items-center justify-center rounded-2xl border-2 border-dashed transition-all duration-300 relative bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm",
-                      landingDragActive ? "border-primary bg-primary/5 scale-105" : "border-slate-300 dark:border-slate-700 hover:border-primary/50"
-                    )}
-                    onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setLandingDragActive(true); }}
-                    onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setLandingDragActive(false); }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setLandingDragActive(false);
-                      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                        setLandingFile(e.dataTransfer.files[0]);
-                      }
-                    }}
-                  >
-                    <input 
-                      type="file" 
-                      className="hidden" 
-                      id="landing-file-upload" 
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files.length > 0) {
-                          setLandingFile(e.target.files[0]);
-                        }
-                      }}
-                    />
-                    
-                    {landingFile ? (
-                      <div className="flex flex-col sm:flex-row items-center justify-between gap-4 w-full min-w-0">
-                        <div className="flex items-center bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 w-full min-w-0">
-                          <div className="flex items-center gap-4 overflow-hidden w-full min-w-0">
-                            <div className="p-3 bg-primary/10 text-primary rounded-lg shrink-0">
-                              {landingFile.type.startsWith('image/') ? <FileImage size={24} /> : <FileText size={24} />}
-                            </div>
-                            <div className="text-left truncate flex-1 min-w-0">
-                              <p className="font-semibold text-slate-900 dark:text-white truncate">{landingFile.name}</p>
-                              <p className="text-xs text-slate-500">{(landingFile.size / 1024 / 1024).toFixed(2)} MB</p>
-                            </div>
-                            <button 
-                              onClick={(e) => { e.stopPropagation(); setLandingFile(null); const el = document.getElementById('landing-file-upload') as HTMLInputElement; if(el) el.value = ''; }}
-                              className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors shrink-0"
-                            >
-                              <X size={20} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <label htmlFor="landing-file-upload" className="flex flex-col items-center justify-center cursor-pointer gap-4">
-                        <div className="w-16 h-16 rounded-full bg-primary/10 text-primary flex items-center justify-center shadow-inner">
-                          <Upload size={32} />
-                        </div>
-                        <div>
-                          <p className="text-lg font-semibold text-slate-900 dark:text-white mb-1">
-                            Drag & drop a file here to start
-                          </p>
-                          <p className="text-sm text-slate-500 dark:text-slate-400">
-                            or click to browse from your computer
-                          </p>
-                        </div>
-                      </label>
-                    )}
-                  </div>
-                  
-                  {landingFile && filteredTools.length > 0 && (
-                    <div className="mt-6 text-sm font-semibold text-primary animate-pulse">
-                      Scroll down to select a tool &darr;
-                    </div>
-                  )}
-                </motion.div>
+          <HomeDesk
+            user={user}
+            droppedFiles={landingFiles}
+            onDroppedFilesChange={(nextFiles) => {
+              setLandingFiles(nextFiles);
+              if (nextFiles.length > 0) setLandingError(null);
+            }}
+            onSelectTool={(toolId, passedFiles) => selectTool(toolId as Tool, passedFiles)}
+            onNavigate={navigate}
+            landingError={landingError}
+            onDismissError={() => setLandingError(null)}
+            searchInputRef={searchInputRef}
+          />
+        ) : selectedTool.requiresUser && !user ? (
+          <section className="mx-auto max-w-xl px-4 py-14 sm:px-6">
+            <div className="paper-sheet p-6 sm:p-8">
+              <p className="mb-2 text-xs font-semibold text-[var(--pencil-red-text)]">
+                Sign in required
+              </p>
+              <h1 className="text-2xl font-bold text-[var(--ink-text)]">
+                {selectedTool.label} needs an account
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-[var(--ink-muted)]">
+                Sign in with Google to use {selectedTool.label}. Your files still stay on your device, and your daily limit increases from 2 to 10 runs.
+              </p>
+              <div className="mt-6 flex flex-wrap gap-3">
+                <button type="button" onClick={() => navigate('/login')} className="desk-btn desk-btn-primary">
+                  Log in with Google
+                </button>
+                <button type="button" onClick={goHome} className="desk-btn desk-btn-secondary">
+                  Back to all tools
+                </button>
               </div>
-            </section>
-
-            {/* Tool Grid */}
-            <section id="tools-grid" className="py-12 px-6 max-w-7xl mx-auto w-full">
-              {landingFile && (
-                <div className="mb-8 text-center">
-                  <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white">
-                    Suggested tools for your file
-                  </h2>
-                </div>
-              )}
-              <div className="flex flex-col gap-12">
-                {filteredTools.length === 0 ? (
-                  <div className="col-span-full py-12 text-center bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700">
-                    <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">No tools support this file format yet</h3>
-                    <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                      We're always adding new features. Stay tuned and try our other PDF, Image, and OCR tools!
-                    </p>
-                  </div>
-                ) : (
-                  toolGroups.map(group => group.tools.length > 0 && (
-                    <div key={group.title}>
-                      {!landingFile && (
-                        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white mb-6 border-b border-slate-200 dark:border-slate-800 pb-2">
-                          {group.title}
-                        </h2>
-                      )}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                        {group.tools.map((tool, i) => (
-                          <motion.div
-                            key={tool.id}
-                            initial={{ opacity: 0, y: 20 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ duration: 0.5, delay: i * 0.1 }}
-                            onClick={() => selectTool(tool.id)}
-                            className="group card cursor-pointer relative overflow-hidden"
-                          >
-                            {tool.requiresUser && !user && (
-                              <div className="absolute top-4 right-4 text-slate-400 dark:text-slate-500 z-20">
-                                <Lock size={20} />
-                              </div>
-                            )}
-                            <div className="absolute top-0 right-0 w-24 h-24 bg-primary/5 rounded-bl-[100px] -mr-12 -mt-12 group-hover:scale-150 transition-transform duration-500"></div>
-
-                            <div className="relative z-10">
-                              <div className="w-14 h-14 rounded-2xl bg-slate-50 dark:bg-slate-800 flex items-center justify-center mb-6 group-hover:bg-primary group-hover:text-white transition-all duration-300 shadow-sm">
-                                <tool.lucideIcon size={28} strokeWidth={1.5} />
-                              </div>
-                              <h3 className="font-display text-xl font-bold text-slate-900 dark:text-white mb-2 group-hover:text-primary transition-colors">
-                                {tool.label}
-                              </h3>
-                              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                                {tool.description}
-                              </p>
-
-                              <div className="mt-8 flex items-center text-xs font-bold text-primary opacity-0 group-hover:opacity-100 -translate-x-4 group-hover:translate-x-0 transition-all duration-300">
-                                TRY IT NOW <ArrowLeft className="ml-2 rotate-180" size={14} />
-                              </div>
-                            </div>
-                          </motion.div>
-                        ))}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
-          </div>
+            </div>
+          </section>
+        ) : activeTool === 'merge' ? (
+          <MergeWorkspace
+            key={mergeSessionKey}
+            initialFiles={files}
+            user={user}
+            dailyLimit={dailyLimit}
+            usedToday={usedToday}
+            onConsumeUsage={consumeUsage}
+            onBack={goHome}
+            onOpenTool={(toolId, passedFiles) => selectTool(toolId, passedFiles)}
+            onToast={setToast}
+            onDownload={handleDeskDownload}
+          />
         ) : (
-          // Workspace View
+          // Workspace View (remaining 21 tools — scheduled for batch 3 migration)
           <div className="px-6 py-12">
             <div className="mx-auto max-w-7xl">
               <motion.button
@@ -1174,7 +1100,7 @@ function App() {
                   >
                     <div className="mb-6 flex items-center justify-between">
                       <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        {activeTool === 'merge' ? `Merge Order (${files.length} files)` : `Queue (${files.length})`}
+                        {`Queue (${files.length})`}
                       </h3>
                       <button
                         type="button"
@@ -1193,12 +1119,6 @@ function App() {
                           className="flex items-center justify-between gap-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 px-4 py-3 group/item"
                         >
                           <div className="flex min-w-0 items-center gap-3">
-                            {/* Order badge for merge */}
-                            {activeTool === 'merge' && (
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary text-sm font-black">
-                                {index + 1}
-                              </div>
-                            )}
                             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white dark:bg-slate-800 text-primary shadow-sm border border-slate-100 dark:border-slate-700">
                               {file.type.startsWith('image/') ? <FileImage size={20} /> : <FileText size={20} />}
                             </div>
@@ -1208,39 +1128,6 @@ function App() {
                             </div>
                           </div>
                           <div className="flex items-center gap-1">
-                            {/* Reorder controls for merge */}
-                            {activeTool === 'merge' && files.length > 1 && (
-                              <div className="flex flex-col">
-                                <button
-                                  type="button"
-                                  onClick={() => moveFileUp(index)}
-                                  disabled={index === 0}
-                                  className={cn(
-                                    "rounded p-1 transition-all",
-                                    index === 0
-                                      ? "text-slate-200 dark:text-slate-700 cursor-not-allowed"
-                                      : "text-slate-400 hover:bg-primary/10 hover:text-primary"
-                                  )}
-                                  aria-label="Move up"
-                                >
-                                  <ChevronUp size={16} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => moveFileDown(index)}
-                                  disabled={index === files.length - 1}
-                                  className={cn(
-                                    "rounded p-1 transition-all",
-                                    index === files.length - 1
-                                      ? "text-slate-200 dark:text-slate-700 cursor-not-allowed"
-                                      : "text-slate-400 hover:bg-primary/10 hover:text-primary"
-                                  )}
-                                  aria-label="Move down"
-                                >
-                                  <ChevronDown size={16} />
-                                </button>
-                              </div>
-                            )}
                             <button
                               type="button"
                               onClick={() => removeFile(index)}
@@ -1257,7 +1144,7 @@ function App() {
                 )}
 
                 {/* Page Thumbnails Grid */}
-                {files.length > 0 && activeTool !== 'merge' && activeTool !== 'convert' && activeTool !== 'compress-image' && activeTool !== 'remove-bg' && activeTool !== 'svg-to-png' && activeTool !== 'jpg-to-png' && activeTool !== 'png-to-jpg' && activeTool !== 'image-to-webp' && activeTool !== 'webp-to-jpg' && (
+                {files.length > 0 && activeTool !== 'convert' && activeTool !== 'compress-image' && activeTool !== 'remove-bg' && activeTool !== 'svg-to-png' && activeTool !== 'jpg-to-png' && activeTool !== 'png-to-jpg' && activeTool !== 'image-to-webp' && activeTool !== 'webp-to-jpg' && (
                   <motion.div
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -1837,42 +1724,10 @@ function App() {
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="w-full py-12 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-950 mt-auto">
-        <div className="flex flex-col md:flex-row justify-between items-center gap-8 px-6 max-w-7xl mx-auto">
-          <div className="flex flex-col items-center md:items-start gap-2">
-            <div className="flex items-center gap-2 select-none cursor-pointer group" onClick={goHome}>
-              <div className="w-7 h-7 bg-primary rounded-lg flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
-                <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" className="w-5 h-5" />
-              </div>
-              <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-                <span className="dark:text-white">PDF</span><span className="text-primary">Quill</span>
-              </span>
-            </div>
-            <p className="text-xs font-medium text-slate-500">© {new Date().getFullYear()} PDFQuill Toolkit. Built for security & speed.</p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-4">
-            <button onClick={() => navigate('/privacy')} className="text-xs font-bold text-slate-400 hover:text-primary transition-colors uppercase tracking-widest">Privacy</button>
-            <button onClick={() => navigate('/terms')} className="text-xs font-bold text-slate-400 hover:text-primary transition-colors uppercase tracking-widest">Terms</button>
-            <a className="text-xs font-bold text-slate-400 hover:text-primary transition-colors uppercase tracking-widest" href="https://github.com/Himal-Joshi/PDFQuill" target="_blank" rel="noopener noreferrer">Github</a>
-            <a className="text-xs font-bold text-slate-400 hover:text-primary transition-colors uppercase tracking-widest" href="https://github.com/Himal-Joshi/PDFQuill" target="_blank" rel="noopener noreferrer">Contact</a>
-            
-            <a 
-              href="https://buymemomo.com/Himal_Joshi" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              className="flex items-center justify-center gap-1.5 bg-white rounded-lg px-2.5 py-1.5 shadow-sm hover:shadow hover:-translate-y-0.5 transition-all"
-            >
-              <img src="https://buymemomo.com/logo.png" alt="" className="h-6 object-contain" />
-              <span className="flex items-baseline">
-                <span className="font-bold text-black text-sm tracking-tight leading-none">BuyMe</span>
-                <span className="font-bold text-[#f45d48] text-[15px] leading-none tracking-tight ml-[1px]" style={{ fontFamily: '"Brush Script MT", "Lucida Handwriting", cursive' }}>Momo</span>
-              </span>
-            </a>
-          </div>
-        </div>
-      </footer>
+      <PaperFooter onNavigate={navigate} />
+      <PaperToast toast={toast} onDismiss={() => setToast(null)} />
     </div>
+    </MotionConfig>
   );
 }
 

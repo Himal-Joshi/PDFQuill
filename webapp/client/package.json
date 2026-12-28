@@ -12,6 +12,8 @@
     "setup-assets": "node scripts/download-offline-assets.js"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^6.0.1",
+    "@fontsource-variable/public-sans": "^6.0.1",
     "@imgly/background-removal": "^1.7.0",
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-fs": "^2.5.1",

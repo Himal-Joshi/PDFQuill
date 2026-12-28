@@ -3,35 +3,57 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%logo.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="%BASE_URL%favicon-32x32.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="%BASE_URL%logo.png" />
-    <link rel="shortcut icon" href="%BASE_URL%logo.png" />
-    <link rel="apple-touch-icon" href="%BASE_URL%logo.png" />
+    <link rel="shortcut icon" href="%BASE_URL%favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%apple-touch-icon.png" />
+    <link rel="manifest" href="%BASE_URL%site.webmanifest" />
+    <link rel="sitemap" type="application/xml" href="https://pdfquill.vercel.app/sitemap.xml" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google-site-verification" content="6J25YMcn-T89zw4ZVVA3xnkCmatxEhRB6pLcUh72McM" />
-    <meta name="theme-color" content="#4f46e5" />
-    <title>PDFQuill - Private &amp; Secure Browser-Side PDF Toolkit</title>
-    
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#DCE3E1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#14181A" media="(prefers-color-scheme: dark)" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (!saved && prefersDark);
+          document.documentElement.classList.toggle('dark', isDark);
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute('content', saved === 'dark' || saved === 'light' ? saved : 'light dark');
+        } catch (e) {}
+      })();
+    </script>
+    <title>PDFQuill — Private, browser-based PDF &amp; image toolkit</title>
+
     <!-- Primary Meta Tags -->
-    <meta name="description" content="PDFQuill is a free, secure, and private browser-based PDF toolkit. Merge, split, compress, rotate, and organize PDF pages completely in your browser—no files uploaded to any server." />
-    <meta name="keywords" content="PDF toolkit, merge PDF, split PDF, compress PDF, rotate PDF, secure PDF, private PDF, client-side PDF, organize PDF pages, images to PDF, free PDF tools, PDF to Markdown, AI OCR PDF, background remover" />
+    <meta name="description" content="Merge, split, compress, lock, OCR, and convert PDFs and images locally in your browser. 23 free tools built for speed and privacy." />
+    <meta name="keywords" content="PDF toolkit, merge PDF, split PDF, compress PDF, rotate PDF, organize PDF pages, page numbers PDF, watermark PDF, flatten PDF, lock PDF, unlock PDF, images to PDF, PDF to image, compress image, HTML to PDF, SVG to PNG, PDF to Markdown, JPG to PNG, PNG to JPG, convert to WebP, WebP to JPG, background remover, OCR PDF, client-side PDF, free PDF tools" />
     <meta name="author" content="PDFQuill" />
     <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://pdfquill.vercel.app/" />
 
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
     <meta property="og:site_name" content="PDFQuill" />
     <meta property="og:url" content="https://pdfquill.vercel.app/" />
-    <meta property="og:title" content="PDFQuill - Private &amp; Secure PDF Toolkit" />
-    <meta property="og:description" content="Merge, split, compress, and organize your PDF files securely in your browser. 100% private client-side processing—no files are uploaded." />
+    <meta property="og:title" content="PDFQuill — Private, browser-based PDF &amp; image toolkit" />
+    <meta property="og:description" content="Merge, split, compress, lock, OCR, and convert PDFs and images locally in your browser. 23 free tools built for speed and privacy." />
     <meta property="og:image" content="https://pdfquill.vercel.app/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="PDFQuill — Drop a PDF. It stays on your device." />
 
-    <!-- Twitter -->
-    <meta property="twitter:card" content="summary_large_image" />
-    <meta property="twitter:url" content="https://pdfquill.vercel.app/" />
-    <meta property="twitter:title" content="PDFQuill - Private &amp; Secure PDF Toolkit" />
-    <meta property="twitter:description" content="Merge, split, compress, and organize your PDF files securely in your browser. 100% private client-side processing—no files are uploaded." />
-    <meta property="twitter:image" content="https://pdfquill.vercel.app/og-image.png" />
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://pdfquill.vercel.app/" />
+    <meta name="twitter:title" content="PDFQuill — Private, browser-based PDF &amp; image toolkit" />
+    <meta name="twitter:description" content="Merge, split, compress, lock, OCR, and convert PDFs and images locally in your browser. 23 free tools built for speed and privacy." />
+    <meta name="twitter:image" content="https://pdfquill.vercel.app/og-image.png" />
+    <meta name="twitter:image:alt" content="PDFQuill — Drop a PDF. It stays on your device." />
 
     <!-- Structured Data (JSON-LD) for SoftwareApplication -->
     <script type="application/ld+json">
@@ -41,7 +63,7 @@
         "name": "PDFQuill",
         "url": "https://pdfquill.vercel.app/",
         "image": "https://pdfquill.vercel.app/og-image.png",
-        "description": "A completely free, secure, and private browser-based PDF toolkit. Merge, split, compress, rotate, and organize PDF pages completely in your browser—no files uploaded to any server.",
+        "description": "Free, local-first PDF and image toolkit. Merge, split, compress, rotate, organize, lock, OCR, and convert PDFs and images right in your browser.",
         "applicationCategory": "BusinessApplication, UtilitiesApplication",
         "operatingSystem": "Windows, macOS, Linux, Android, iOS",
         "offers": {
@@ -49,22 +71,31 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "browserRequirements": "Requires a modern web browser supporting JavaScript and WebAssembly (such as Chrome, Firefox, Safari, or Edge).",
+        "browserRequirements": "Requires a modern web browser supporting JavaScript and WebAssembly (Chrome, Firefox, Safari, or Edge).",
         "featureList": [
-          "Merge multiple PDF documents",
-          "Split and extract custom PDF page ranges",
-          "Color vs. Black & White PDF page separation",
-          "Compress and optimize PDF file sizes locally",
-          "Reorder and delete PDF pages visually",
+          "Merge multiple PDF documents with page-1 previews",
+          "Split PDF by all pages, range, or color vs. black & white",
+          "Compress PDF file sizes locally",
+          "Rotate all or selected PDF pages",
+          "Watermark PDFs with text or images",
           "Add page numbers to PDFs",
-          "Rotate PDF pages",
-          "Secure PDF with AES encryption password lock",
-          "Decrypt and unlock password protected PDFs",
-          "Flatten dynamic forms and rasterize text layers",
-          "Overlay text or image watermarks",
-          "AI OCR Text recognition and selectable layer injection",
-          "AI Background remover for image matting",
-          "Convert Images to PDF, SVG to PNG, HTML to PDF, and PDF to Markdown"
+          "Organize, reorder, and delete PDF pages visually",
+          "Flatten dynamic forms and annotations",
+          "Lock PDF with AES-256 password encryption",
+          "Unlock password-protected PDFs",
+          "Convert images to PDF",
+          "Convert PDF pages to PNG images",
+          "Compress JPG, PNG, and WebP images",
+          "Convert HTML files or markup to PDF",
+          "Convert SVG vector files to PNG",
+          "Convert PDF documents to Markdown",
+          "Convert JPG to PNG",
+          "Convert PNG to JPG",
+          "Convert JPG and PNG to WebP",
+          "Convert WebP to JPG",
+          "Remove image backgrounds locally with AI",
+          "OCR scanned PDFs into searchable PDFs",
+          "Extract text, CSV tables, and QR codes with OCR"
         ],
         "author": {
           "@type": "Organization",
@@ -82,8 +113,6 @@
         "url": "https://pdfquill.vercel.app/"
       }
     </script>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

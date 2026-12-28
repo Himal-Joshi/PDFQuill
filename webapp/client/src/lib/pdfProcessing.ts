@@ -44,17 +44,33 @@ async function copyPages(sourceDoc: PDFDocument, targetDoc: PDFDocument, indices
   copiedPages.forEach((page) => targetDoc.addPage(page));
 }
 
-export async function mergePdfs(files: File[], onProgress?: (p: number) => void): Promise<string> {
+export async function mergePdfs(
+  files: File[],
+  onProgress?: (p: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException('Merge canceled.', 'AbortError');
+    }
+  };
+  throwIfAborted();
+  if (onProgress) onProgress(0);
   const merged = await PDFDocument.create();
   let processed = 0;
   for (const file of files) {
+    throwIfAborted();
     const bytes = await file.arrayBuffer();
+    throwIfAborted();
     const source = await PDFDocument.load(bytes, { ignoreEncryption: true });
     await copyPages(source, merged, source.getPageIndices());
     processed++;
-    if (onProgress) onProgress(Math.round((processed / files.length) * 50));
+    if (onProgress) onProgress(Math.round((processed / files.length) * 85));
   }
+  throwIfAborted();
+  if (onProgress) onProgress(92);
   const mergedBytes = await merged.save({ useObjectStreams: true });
+  throwIfAborted();
   if (onProgress) onProgress(100);
   const blob = new Blob([mergedBytes as unknown as BlobPart], { type: 'application/pdf' });
   return URL.createObjectURL(blob);
