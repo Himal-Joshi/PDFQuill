@@ -1,4 +1,4 @@
-import { removeBackground as imglyRemoveBg } from '@imgly/background-removal';
+import { removeBackground as imglyRemoveBg, type Config } from '@imgly/background-removal';
 import JSZip from 'jszip';
 import { isNative } from './platform';
 
@@ -33,7 +33,7 @@ export async function removeBackground(
     progressOffset: number,
     progressShare: number,
   ): Promise<Blob> => {
-    const config: any = {
+    const config: Config = {
       progress: (_key: string, current: number, total: number) => {
         if (onProgress && total > 0) {
           const localProgress = (current / total) * progressShare;

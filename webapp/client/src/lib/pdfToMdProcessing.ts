@@ -72,7 +72,10 @@ export async function pdfToMarkdown(file: File): Promise<MarkdownResult> {
     if (e instanceof Error && e.message !== 'Received an invalid response from the server.') {
       throw e; // Re-throw our specific errors above
     }
-    throw new Error('Received an invalid response from the server. The function may not be deployed correctly.');
+    throw new Error(
+      'Received an invalid response from the server. The function may not be deployed correctly.',
+      { cause: e },
+    );
   }
 
   if (!response.ok) {
