@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { MotionConfig } from 'framer-motion';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from './lib/firebase';
@@ -10,7 +11,11 @@ import { PaperFooter } from './components/desk/PaperFooter';
 import { HomeDesk } from './components/desk/HomeDesk';
 import { MergeWorkspace } from './components/desk/MergeWorkspace';
 import { ToolWorkspace } from './components/desk/ToolWorkspace';
+import { ResizeImageWorkspace } from './components/desk/ResizeImageWorkspace';
 import { NotFoundView } from './components/desk/NotFoundView';
+import { DownloadView } from './components/desk/DownloadView';
+import { PaperDropArea } from './components/desk/PaperDropArea';
+import { ToolSheet } from './components/desk/ToolSheet';
 import { PaperToast, type ToastItem } from './components/desk/PaperToast';
 import {
   DocsView,
@@ -21,11 +26,17 @@ import {
   SolutionsView,
   TermsView,
 } from './components/desk/StaticPages';
+import { PdfEditor } from './components/editor/PdfEditor';
+import { ImageMergeWorkspace } from './components/image-tools/ImageMergeWorkspace';
+import { PassportPhotoWorkspace } from './components/image-tools/PassportPhotoWorkspace';
+import { ImageCropWorkspace } from './components/image-tools/ImageCropWorkspace';
+import { SignatureMakerWorkspace } from './components/image-tools/SignatureMakerWorkspace';
 
 type ViewType =
   | 'main'
   | 'pricing'
   | 'solutions'
+  | 'download'
   | 'privacy'
   | 'terms'
   | 'login'
@@ -36,6 +47,7 @@ type ViewType =
 const STATIC_VIEWS: readonly ViewType[] = [
   'pricing',
   'solutions',
+  'download',
   'privacy',
   'terms',
   'login',
@@ -105,6 +117,7 @@ function App() {
   const [toolSessionKey, setToolSessionKey] = useState(0);
   const [usedToday, setUsedToday] = useState<number>(() => readTodayUsage());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mergeImageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [user, setUser] = useState<{ email: string; token: string } | null>(() =>
     isNative()
@@ -122,7 +135,6 @@ function App() {
     return false;
   });
 
-  // Sync History API back/forward & scroll to top
   useEffect(() => {
     const handlePopState = () => {
       setRoute(getInitialRoute());
@@ -132,12 +144,10 @@ function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Update per-route title, description, canonical, OG/Twitter & robots tags
   useEffect(() => {
     applyRouteSeo(currentPath, view, activeTool);
   }, [currentPath, view, activeTool]);
 
-  // Firebase auth observer (skipped in Tauri offline desktop mode)
   useEffect(() => {
     if (isNative()) return;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -153,7 +163,6 @@ function App() {
     return () => unsubscribe();
   }, []);
 
-  // Open external links in system browser on native desktop builds
   useEffect(() => {
     if (!isNative()) return;
 
@@ -181,7 +190,6 @@ function App() {
     return () => document.removeEventListener('click', handleExternalLink);
   }, []);
 
-  // Keep Tailwind dark class aligned with current theme
   useEffect(() => {
     const root = window.document.documentElement;
     root.classList.toggle('dark', isDarkMode);
@@ -223,6 +231,20 @@ function App() {
     }
     setUsedToday(next);
   }, []);
+
+  const checkDailyUsageLimit = useCallback((): boolean => {
+    const current = readTodayUsage();
+    if (current >= dailyLimit) {
+      setToast({
+        id: `limit-${Date.now()}`,
+        message: `Daily limit reached (${dailyLimit} of ${dailyLimit} used today).`,
+        tone: 'error',
+        durationMs: 5000,
+      });
+      return false;
+    }
+    return true;
+  }, [dailyLimit]);
 
   const handleNativeDownload = useCallback(async (url: string, defaultName: string) => {
     try {
@@ -314,24 +336,27 @@ function App() {
   };
 
   const selectedTool = activeTool ? getToolById(activeTool) : undefined;
+  const isFullscreenPdfEditor = activeTool === 'edit-pdf' && workspaceFiles.length > 0;
 
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex min-h-dvh flex-col bg-[var(--desk)] text-[var(--ink-text)]">
-        <PaperHeader
-          activePath={currentPath}
-          isDarkMode={isDarkMode}
-          onToggleTheme={toggleTheme}
-          user={user}
-          onNavigate={(path) => {
-            setLandingError(null);
-            navigate(path);
-          }}
-          onLogout={logout}
-          onSearchClick={handleSearchClick}
-        />
+        {!isFullscreenPdfEditor && (
+          <PaperHeader
+            activePath={currentPath}
+            isDarkMode={isDarkMode}
+            onToggleTheme={toggleTheme}
+            user={user}
+            onNavigate={(path) => {
+              setLandingError(null);
+              navigate(path);
+            }}
+            onLogout={logout}
+            onSearchClick={handleSearchClick}
+          />
+        )}
 
-        <main className="flex-1 pb-14">
+        <main className={isFullscreenPdfEditor ? 'flex-1' : 'flex-1 pb-14'}>
           {view === 'not-found' ? (
             <NotFoundView
               pathname={currentPath}
@@ -346,6 +371,7 @@ function App() {
               {view === 'solutions' && (
                 <SolutionsView onSelectTool={(id) => selectTool(id)} />
               )}
+              {view === 'download' && <DownloadView />}
               {view === 'privacy' && <PrivacyView />}
               {view === 'terms' && <TermsView />}
               {view === 'login' && (
@@ -418,6 +444,45 @@ function App() {
                 </div>
               </div>
             </section>
+          ) : activeTool === 'edit-pdf' ? (
+            workspaceFiles.length > 0 ? (
+              <PdfEditor
+                file={workspaceFiles[0]}
+                onBack={() => setWorkspaceFiles([])}
+              />
+            ) : (
+              <section className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
+                <button
+                  type="button"
+                  onClick={goHome}
+                  className="desk-btn desk-btn-ghost -ml-3 mb-3 px-3 text-sm"
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  All tools
+                </button>
+                <div className="mb-6 flex items-start gap-4">
+                  <div className="tool-sheet-trigger shrink-0 pt-0.5">
+                    <ToolSheet toolId="edit-pdf" size="lg" />
+                  </div>
+                  <div>
+                    <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-text)] sm:text-4xl">
+                      Edit PDF
+                    </h1>
+                    <p className="mt-1.5 max-w-2xl text-[0.9375rem] leading-relaxed text-[var(--ink-muted)]">
+                      {selectedTool.description}
+                    </p>
+                  </div>
+                </div>
+                <PaperDropArea
+                  accept=".pdf"
+                  multiple={false}
+                  onFiles={(incoming) => setWorkspaceFiles(incoming.slice(0, 1))}
+                  headline="Drop a PDF to open the editor"
+                  hint="Add text, shapes, drawings, stamps, and signatures locally in your browser."
+                  buttonLabel="Choose PDF"
+                />
+              </section>
+            )
           ) : activeTool === 'merge' ? (
             <MergeWorkspace
               key={`merge-${toolSessionKey}`}
@@ -431,6 +496,108 @@ function App() {
               onToast={setToast}
               onDownload={handleDeskDownload}
             />
+          ) : activeTool === 'resize-image' ? (
+            <ResizeImageWorkspace
+              key={`resize-${toolSessionKey}`}
+              initialFiles={workspaceFiles}
+              dailyLimit={dailyLimit}
+              usedToday={usedToday}
+              onConsumeUsage={consumeUsage}
+              onBack={goHome}
+              onDownload={handleDeskDownload}
+            />
+          ) : activeTool === 'image-merge' ||
+            activeTool === 'passport-photo' ||
+            activeTool === 'crop-image' ||
+            activeTool === 'signature-maker' ? (
+            <section className="mx-auto w-full max-w-[1180px] px-4 py-6 sm:px-6 sm:py-10 lg:px-8">
+              <button
+                type="button"
+                onClick={goHome}
+                className="desk-btn desk-btn-ghost -ml-3 mb-3 px-3 text-sm"
+              >
+                <ArrowLeft size={16} aria-hidden="true" />
+                All tools
+              </button>
+              <div className="mb-6 flex items-start gap-4">
+                <div className="tool-sheet-trigger shrink-0 pt-0.5">
+                  <ToolSheet toolId={activeTool} size="lg" />
+                </div>
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-text)] sm:text-4xl">
+                    {selectedTool.label}
+                  </h1>
+                  <p className="mt-1.5 max-w-2xl text-[0.9375rem] leading-relaxed text-[var(--ink-muted)]">
+                    {selectedTool.description}
+                  </p>
+                </div>
+              </div>
+
+              {activeTool === 'image-merge' && (
+                <>
+                  <input
+                    ref={mergeImageInputRef}
+                    id="merge-images-input"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    aria-label="Add images to merge"
+                    className="sr-only"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        setWorkspaceFiles((prev) => [
+                          ...prev,
+                          ...Array.from(e.target.files!),
+                        ]);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <ImageMergeWorkspace
+                    files={workspaceFiles}
+                    onFilesChange={setWorkspaceFiles}
+                    onRequestUploadMore={() => mergeImageInputRef.current?.click()}
+                    onBeforeProcess={checkDailyUsageLimit}
+                    onSuccessUsage={consumeUsage}
+                    onNativeDownload={handleNativeDownload}
+                    isNativeApp={isNative()}
+                  />
+                </>
+              )}
+
+              {activeTool === 'passport-photo' && (
+                <PassportPhotoWorkspace
+                  file={workspaceFiles[0] ?? null}
+                  onSelectFile={(nextFile) => setWorkspaceFiles([nextFile])}
+                  onResetFile={() => setWorkspaceFiles([])}
+                  onBeforeProcess={checkDailyUsageLimit}
+                  onSuccessUsage={consumeUsage}
+                  onNativeDownload={handleNativeDownload}
+                  isNativeApp={isNative()}
+                />
+              )}
+
+              {activeTool === 'crop-image' && (
+                <ImageCropWorkspace
+                  file={workspaceFiles[0] ?? null}
+                  onSelectFile={(nextFile) => setWorkspaceFiles([nextFile])}
+                  onResetFile={() => setWorkspaceFiles([])}
+                  onBeforeProcess={checkDailyUsageLimit}
+                  onSuccessUsage={consumeUsage}
+                  onNativeDownload={handleNativeDownload}
+                  isNativeApp={isNative()}
+                />
+              )}
+
+              {activeTool === 'signature-maker' && (
+                <SignatureMakerWorkspace
+                  onBeforeProcess={checkDailyUsageLimit}
+                  onSuccessUsage={consumeUsage}
+                  onNativeDownload={handleNativeDownload}
+                  isNativeApp={isNative()}
+                />
+              )}
+            </section>
           ) : (
             <ToolWorkspace
               key={`${activeTool}-${toolSessionKey}`}
@@ -448,7 +615,7 @@ function App() {
           )}
         </main>
 
-        <PaperFooter onNavigate={navigate} />
+        {!isFullscreenPdfEditor && <PaperFooter onNavigate={navigate} />}
         <PaperToast toast={toast} onDismiss={() => setToast(null)} />
       </div>
     </MotionConfig>

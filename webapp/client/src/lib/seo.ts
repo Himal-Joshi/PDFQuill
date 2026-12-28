@@ -27,6 +27,10 @@ const STATIC_META: Record<string, { title: string; description: string; robots?:
     title: 'Solutions — PDFQuill',
     description: 'See how students, teams, and professionals use PDFQuill to merge, compress, OCR, and convert documents locally.',
   },
+  '/download': {
+    title: 'Download desktop app — PDFQuill',
+    description: 'Download PDFQuill for Windows, macOS, or Linux with offline OCR, background removal, and unlimited local runs.',
+  },
   '/docs': {
     title: 'Documentation — PDFQuill',
     description: 'Guides and reference documentation for all 23 PDFQuill PDF, image, and OCR tools.',

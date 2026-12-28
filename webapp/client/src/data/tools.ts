@@ -1,4 +1,5 @@
 export type ToolId =
+  | 'edit-pdf'
   | 'merge'
   | 'split'
   | 'compress'
@@ -21,7 +22,12 @@ export type ToolId =
   | 'jpg-to-png'
   | 'png-to-jpg'
   | 'image-to-webp'
-  | 'webp-to-jpg';
+  | 'webp-to-jpg'
+  | 'image-merge'
+  | 'passport-photo'
+  | 'resize-image'
+  | 'crop-image'
+  | 'signature-maker';
 
 export type ToolGroupId = 'edit' | 'convert' | 'ai';
 
@@ -59,6 +65,7 @@ export const TOOL_GROUPS: { id: ToolGroupId; title: string; ids: ToolId[] }[] = 
     id: 'edit',
     title: 'Edit & organize',
     ids: [
+      'edit-pdf',
       'merge',
       'split',
       'rotate',
@@ -78,6 +85,11 @@ export const TOOL_GROUPS: { id: ToolGroupId; title: string; ids: ToolId[] }[] = 
       'convert',
       'pdf-to-image',
       'compress-image',
+      'resize-image',
+      'crop-image',
+      'image-merge',
+      'passport-photo',
+      'signature-maker',
       'html-to-pdf',
       'svg-to-png',
       'pdf-to-markdown',
@@ -95,6 +107,16 @@ export const TOOL_GROUPS: { id: ToolGroupId; title: string; ids: ToolId[] }[] = 
 ];
 
 export const DESK_TOOLS: DeskTool[] = [
+  {
+    id: 'edit-pdf',
+    label: 'Edit PDF',
+    shortLabel: 'Edit PDF',
+    description: 'Add text, shapes, drawings, and signatures directly on your PDF.',
+    group: 'edit',
+    accept: '.pdf',
+    acceptsPdf: true,
+    keywords: ['annotate', 'sign', 'signature', 'draw', 'fill', 'form', 'stamp', 'text', 'edit'],
+  },
   {
     id: 'merge',
     label: 'Merge PDF',
@@ -347,6 +369,58 @@ export const DESK_TOOLS: DeskTool[] = [
     acceptsPdf: true,
     requiresUser: true,
     keywords: ['copy', 'csv', 'table', 'qr', 'scan', 'extract', 'text', 'ocr'],
+  },
+  {
+    id: 'image-merge',
+    label: 'Image merge',
+    shortLabel: 'Merge images',
+    description: 'Join multiple photos side by side, stacked, or in a photo + signature layout.',
+    group: 'convert',
+    accept: '.png,.jpg,.jpeg,.webp',
+    acceptsImages: true,
+    multiple: true,
+    keywords: ['collage', 'combine', 'stitch', 'photo', 'signature', 'side by side', 'image'],
+  },
+  {
+    id: 'passport-photo',
+    label: 'Passport photo',
+    shortLabel: 'Passport photo',
+    description: 'Crop, replace background, and build printable passport photo sheets.',
+    group: 'convert',
+    accept: '.png,.jpg,.jpeg,.webp',
+    acceptsImages: true,
+    keywords: ['visa', 'id', 'portrait', 'print sheet', '35x45', '2x2', 'photo'],
+  },
+  {
+    id: 'resize-image',
+    label: 'Resize & DPI',
+    shortLabel: 'Resize image',
+    description: 'Resize images by pixels, percentage, or physical units with DPI metadata.',
+    group: 'convert',
+    accept: '.png,.jpg,.jpeg,.webp',
+    acceptsImages: true,
+    multiple: true,
+    keywords: ['dimensions', 'width', 'height', 'dpi', 'cm', 'inch', 'scale', 'resize'],
+  },
+  {
+    id: 'crop-image',
+    label: 'Crop image',
+    shortLabel: 'Crop image',
+    description: 'Crop, rotate, flip, and export images with aspect ratio presets.',
+    group: 'convert',
+    accept: '.png,.jpg,.jpeg,.webp',
+    acceptsImages: true,
+    keywords: ['trim', 'cut', 'rotate', 'flip', 'aspect ratio', 'crop'],
+  },
+  {
+    id: 'signature-maker',
+    label: 'Signature maker',
+    shortLabel: 'Signature',
+    description: 'Draw, type, or clean up a scanned signature as a transparent PNG.',
+    group: 'convert',
+    accept: '.png,.jpg,.jpeg,.webp',
+    acceptsImages: true,
+    keywords: ['sign', 'autograph', 'transparent', 'scan', 'draw', 'signature'],
   },
 ];
 

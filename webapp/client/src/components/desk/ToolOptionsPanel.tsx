@@ -3,8 +3,19 @@ import { Eye, EyeOff, Upload, X } from 'lucide-react';
 import type { ToolId } from '../../data/tools';
 import { OCR_LANGUAGES } from '../../lib/ocrProcessing';
 
+export type OptionsPanelToolId = Exclude<
+  ToolId,
+  | 'merge'
+  | 'edit-pdf'
+  | 'image-merge'
+  | 'passport-photo'
+  | 'crop-image'
+  | 'signature-maker'
+  | 'resize-image'
+>;
+
 export interface ToolOptionsPanelProps {
-  toolId: Exclude<ToolId, 'merge'>;
+  toolId: OptionsPanelToolId;
   files: File[];
   user: { email: string; token: string } | null;
   onNavigate: (path: string) => void;

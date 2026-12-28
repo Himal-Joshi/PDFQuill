@@ -673,6 +673,70 @@ function renderSheetContent(toolId: ToolId) {
         </>
       );
 
+    case 'edit-pdf':
+    case 'signature-maker':
+      return (
+        <>
+          <rect x="7" y="6" width="34" height="44" rx="2" {...SHEET_BASE} />
+          <rect x="13" y="14" width="18" height="2.4" rx="1" fill="var(--desk-rule)" />
+          <rect x="13" y="20" width="22" height="2.4" rx="1" fill="var(--desk-rule)" />
+          <path
+            d="M12 36 C15 29, 18 40, 22 33 C25 28, 28 38, 35 32"
+            fill="none"
+            stroke="var(--ink-primary)"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="tool-sheet-anim sheet-ocr-stroke"
+          />
+          <line x1="12" y1="42" x2="36" y2="42" stroke="var(--paper-edge)" strokeWidth="1.2" strokeDasharray="2 2" />
+        </>
+      );
+
+    case 'image-merge':
+      return (
+        <>
+          <g className="tool-sheet-anim sheet-merge-back">
+            <rect x="7" y="12" width="18" height="28" rx="2" {...SHEET_BASE} />
+            {renderPhotoHills(9.5, 16, 13, 10)}
+          </g>
+          <g className="tool-sheet-anim sheet-merge-front">
+            <rect x="23" y="16" width="18" height="28" rx="2" {...SHEET_BASE} />
+            {renderPhotoHills(25.5, 20, 13, 10)}
+          </g>
+        </>
+      );
+
+    case 'passport-photo':
+      return (
+        <>
+          <rect x="9" y="8" width="30" height="40" rx="2" {...SHEET_BASE} />
+          <rect x="13" y="12" width="22" height="28" rx="1.5" fill="var(--ink-primary-soft)" stroke="var(--ink-primary)" strokeWidth="1.2" />
+          <circle cx="24" cy="22" r="5" fill="var(--ink-primary)" opacity="0.82" />
+          <path d="M16 36 C16 30, 32 30, 32 36 Z" fill="var(--ink-primary)" opacity="0.82" />
+          <rect x="15" y="42.5" width="18" height="2" rx="1" fill="var(--desk-rule)" />
+        </>
+      );
+
+    case 'resize-image':
+      return (
+        <>
+          <rect x="8" y="8" width="32" height="40" rx="2" fill="var(--paper-tint)" stroke="var(--desk-rule)" strokeWidth="1.2" strokeDasharray="3 2" />
+          <rect x="11" y="13" width="20" height="24" rx="1.5" {...SHEET_BASE} />
+          {renderPhotoHills(13, 17, 16, 11)}
+          <path d="M29 35 L36 42 M32 42 H36 V38" fill="none" stroke="var(--ink-primary)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+
+    case 'crop-image':
+      return (
+        <>
+          <rect x="9" y="9" width="30" height="38" rx="1.5" {...SHEET_BASE} />
+          {renderPhotoHills(13, 16, 22, 16)}
+          <path d="M14 19 V14 H19 M34 19 V14 H29 M14 37 V42 H19 M34 37 V42 H29" fill="none" stroke="var(--ink-primary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      );
+
     default:
       return assertNever(toolId);
   }

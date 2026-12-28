@@ -52,7 +52,7 @@ import { DeskDialog } from './DeskDialog';
 import { ProcessingTray } from './ProcessingTray';
 import { InkStamp } from './InkStamp';
 import { MarginNoteTooltip } from './MarginNoteTooltip';
-import { ToolOptionsPanel } from './ToolOptionsPanel';
+import { ToolOptionsPanel, type OptionsPanelToolId } from './ToolOptionsPanel';
 import {
   BackgroundRemovalResults,
   MarkdownResultCard,
@@ -62,7 +62,7 @@ import {
 import type { ToastItem } from './PaperToast';
 
 export interface ToolWorkspaceProps {
-  toolId: Exclude<ToolId, 'merge'>;
+  toolId: OptionsPanelToolId;
   initialFiles: File[];
   user: { email: string; token: string } | null;
   dailyLimit: number;

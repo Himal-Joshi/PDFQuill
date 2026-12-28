@@ -12,6 +12,7 @@ webapp/server/outputs/
 *.zip
 *.png
 !webapp/client/public/*.png
+!webapp/client/src-tauri/icons/**/*.png
 *.log
 graphify-out/
 audit-artifacts/
