@@ -89,7 +89,12 @@ function SegmentedGroup<T extends string | number>({
   onChange,
   columns = 3,
 }: SegmentedGroupProps<T>) {
-  const gridCols = columns === 2 ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3';
+  const hasHints = options.some((option) => Boolean(option.hint));
+  const gridCols = hasHints
+    ? 'grid-cols-1'
+    : columns === 2
+      ? 'grid-cols-2'
+      : 'grid-cols-3';
 
   return (
     <fieldset className="space-y-2 border-0 p-0">

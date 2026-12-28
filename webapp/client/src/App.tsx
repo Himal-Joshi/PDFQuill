@@ -1,304 +1,68 @@
-import { useMemo, useState, useEffect, useCallback, useRef, type ChangeEvent, type ReactNode } from 'react';
-// axios removed
-import {
-  AlertCircle,
-  CheckCircle,
-  Copy,
-  Download,
-  FileCode2,
-  FileImage,
-  FileSearch,
-  FileText,
-  Hash,
-  Image,
-  Layers,
-  Loader2,
-  Merge,
-  Minimize2,
-  Maximize2,
-  ChevronLeft,
-  ChevronRight,
-  RotateCw,
-  ScanText,
-  Scissors,
-  Trash2,
-  Type,
-  Upload,
-  ArrowLeft,
-  Globe,
-  FileMinus,
-  Lock,
-  Unlock,
-  PlayCircle,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
-import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
-import { PDFDocument } from 'pdf-lib';
-import { mergePdfs, splitPdf, compressPdf, rotatePdf, watermarkPdf, addPageNumbers, organizePdf, imagesToPdf, pdfToImages, compressImages, flattenPdf, protectPdf, unlockPdf, type ConversionResult } from './lib/pdfProcessing';
-import { removeBackground, svgToPng, convertImageFormat, type ImageRemovalPreview, type ImageRemovalResult } from './lib/imageProcessing';
-import { ocrMakeSearchable, ocrExtractText, OCR_LANGUAGES, type OcrProgress, type OcrTextResult } from './lib/ocrProcessing';
-import html2pdf from 'html2pdf.js';
-import { pdfToMarkdown, type MarkdownResult } from './lib/pdfToMdProcessing';
-import { auth, googleProvider } from './lib/firebase';
-import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { MotionConfig } from 'framer-motion';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { auth } from './lib/firebase';
 import { isNative } from './lib/platform';
-
-import { generateThumbnails, getPageImage, type PageThumbnail } from './lib/pdfThumbnails';
-import { getToolById } from './data/tools';
 import { applyRouteSeo } from './lib/seo';
+import { getToolById, type ToolId } from './data/tools';
 import { PaperHeader } from './components/desk/PaperHeader';
 import { PaperFooter } from './components/desk/PaperFooter';
 import { HomeDesk } from './components/desk/HomeDesk';
 import { MergeWorkspace } from './components/desk/MergeWorkspace';
+import { ToolWorkspace } from './components/desk/ToolWorkspace';
 import { NotFoundView } from './components/desk/NotFoundView';
 import { PaperToast, type ToastItem } from './components/desk/PaperToast';
+import {
+  DocsView,
+  GetStartedView,
+  LoginView,
+  PricingView,
+  PrivacyView,
+  SolutionsView,
+  TermsView,
+} from './components/desk/StaticPages';
 
-function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+type ViewType =
+  | 'main'
+  | 'pricing'
+  | 'solutions'
+  | 'privacy'
+  | 'terms'
+  | 'login'
+  | 'docs'
+  | 'get-started'
+  | 'not-found';
 
-// const API_BASE = import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? '/PDFQuill' : '/PDFQuill');
-
-type Tool = 'merge' | 'split' | 'compress' | 'rotate' | 'watermark' | 'page-numbers' | 'organize' | 'convert' | 'pdf-to-image' | 'compress-image' | 'remove-bg' | 'ocr' | 'ocr-extract' | 'html-to-pdf' | 'flatten-pdf' | 'protect-pdf' | 'unlock-pdf' | 'svg-to-png' | 'pdf-to-markdown' | 'jpg-to-png' | 'png-to-jpg' | 'image-to-webp' | 'webp-to-jpg';
-
-type ToolConfig = {
-  id: Tool;
-  label: string;
-  description: string;
-  endpoint: string;
-  icon: string; // Used material symbol name
-  lucideIcon: LucideIcon;
-  acceptsImages?: boolean;
-  multiple?: boolean;
-  requiresUser?: boolean;
-};
-
-const tools: ToolConfig[] = [
-  {
-    id: 'compress',
-    label: 'Compress PDF',
-    description: 'Reduce file size while optimizing for maximal PDF quality.',
-    endpoint: '/api/compress',
-    icon: 'compress',
-    lucideIcon: Minimize2,
-  },
-  {
-    id: 'merge',
-    label: 'Merge PDF',
-    description: 'Combine PDFs in the order you want with the easiest PDF merger available.',
-    endpoint: '/api/merge',
-    icon: 'merge',
-    lucideIcon: Merge,
-    multiple: true,
-  },
-  {
-    id: 'split',
-    label: 'Split PDF',
-    description: 'Separate one page or a whole set for easy conversion into independent PDF files.',
-    endpoint: '/api/split',
-    icon: 'call_split',
-    lucideIcon: Scissors,
-  },
-  {
-    id: 'convert',
-    label: 'Images to PDF',
-    description: 'Turn PNG or JPG images into one PDF.',
-    endpoint: '/api/convert',
-    icon: 'image',
-    lucideIcon: FileImage,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'rotate',
-    label: 'Rotate PDF',
-    description: 'Rotate all pages clockwise by a fixed angle.',
-    endpoint: '/api/rotate',
-    icon: 'rotate_right',
-    lucideIcon: RotateCw,
-  },
-  {
-    id: 'watermark',
-    label: 'Watermark PDF',
-    description: 'Add a text or image watermark to each page.',
-    endpoint: '/api/watermark',
-    icon: 'text_fields',
-    lucideIcon: Type,
-    requiresUser: true,
-  },
-  {
-    id: 'page-numbers',
-    label: 'Page Numbers',
-    description: 'Place simple page numbers at the bottom center.',
-    endpoint: '/api/page-numbers',
-    icon: 'pin',
-    lucideIcon: Hash,
-  },
-  {
-    id: 'organize',
-    label: 'Organize Pages',
-    description: 'Reorder pages or remove selected pages.',
-    endpoint: '/api/organize',
-    icon: 'view_list',
-    lucideIcon: Layers,
-  },
-  {
-    id: 'pdf-to-image',
-    label: 'PDF to Image',
-    description: 'Convert each PDF page into a high-resolution PNG image.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: Image,
-  },
-  {
-    id: 'compress-image',
-    label: 'Compress Image',
-    description: 'Reduce image file size with adjustable quality and dimensions.',
-    endpoint: '',
-    icon: 'compress',
-    lucideIcon: Minimize2,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'remove-bg',
-    label: 'Background Remover',
-    description: 'Remove backgrounds instantly with AI. Get clean, high-quality transparent PNGs.',
-    endpoint: '',
-    icon: 'auto_fix_high',
-    lucideIcon: Scissors,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'ocr',
-    label: 'OCR — Make Searchable',
-    description: 'Convert scanned documents into searchable, selectable PDFs using AI-powered text recognition.',
-    endpoint: '',
-    icon: 'document_scanner',
-    lucideIcon: ScanText,
-    requiresUser: true,
-  },
-  {
-    id: 'ocr-extract',
-    label: 'OCR — Extract Text',
-    description: 'Extract all text from scanned or image-based PDFs with confidence scoring.',
-    endpoint: '',
-    icon: 'manage_search',
-    lucideIcon: FileSearch,
-    requiresUser: true,
-  },
-  {
-    id: 'html-to-pdf',
-    label: 'HTML to PDF',
-    description: 'Convert HTML files or rich text into a formatted PDF document.',
-    endpoint: '',
-    icon: 'language',
-    lucideIcon: Globe,
-  },
-  {
-    id: 'flatten-pdf',
-    label: 'Flatten PDF',
-    description: 'Convert all pages into uneditable images. Strips metadata and forms.',
-    endpoint: '',
-    icon: 'layers_clear',
-    lucideIcon: FileMinus,
-  },
-  {
-    id: 'protect-pdf',
-    label: 'Lock PDF',
-    description: 'Encrypt your PDF with a password. Requires password to open.',
-    endpoint: '',
-    icon: 'lock',
-    lucideIcon: Lock,
-  },
-  {
-    id: 'unlock-pdf',
-    label: 'Unlock PDF',
-    description: 'Remove password protection and restrictions from your PDF.',
-    endpoint: '',
-    icon: 'lock_open',
-    lucideIcon: Unlock,
-    requiresUser: true,
-  },
-  {
-    id: 'svg-to-png',
-    label: 'SVG to PNG',
-    description: 'Convert vector SVG files to high-resolution PNG images.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: FileImage,
-    multiple: true,
-  },
-  {
-    id: 'pdf-to-markdown',
-    label: 'PDF to Markdown',
-    description: 'Convert PDF documents to clean, structured Markdown — optimized for AI and LLMs.',
-    endpoint: '',
-    icon: 'code',
-    lucideIcon: FileCode2,
-  },
-  {
-    id: 'jpg-to-png',
-    label: 'JPG to PNG',
-    description: 'Convert JPG or JPEG images into lossless, high-quality PNG format.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: FileImage,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'png-to-jpg',
-    label: 'PNG to JPG',
-    description: 'Convert PNG images to lightweight JPG format with white background fill.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: FileImage,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'image-to-webp',
-    label: 'Convert to WebP',
-    description: 'Convert JPG or PNG images into modern, ultra-compressed WebP format.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: FileImage,
-    acceptsImages: true,
-    multiple: true,
-  },
-  {
-    id: 'webp-to-jpg',
-    label: 'WebP to JPG',
-    description: 'Convert modern WebP images into universally compatible JPG format.',
-    endpoint: '',
-    icon: 'image',
-    lucideIcon: FileImage,
-    acceptsImages: true,
-    multiple: true,
-  },
+const STATIC_VIEWS: readonly ViewType[] = [
+  'pricing',
+  'solutions',
+  'privacy',
+  'terms',
+  'login',
+  'docs',
+  'get-started',
 ];
 
-type ViewType = 'main' | 'pricing' | 'solutions' | 'privacy' | 'terms' | 'login' | 'docs' | 'get-started' | 'not-found';
-
-const STATIC_VIEWS: ViewType[] = ['pricing', 'solutions', 'privacy', 'terms', 'login', 'docs', 'get-started'];
-
-const getInitialState = (): { view: ViewType; tool: Tool | null; pathname: string } => {
-  if (typeof window === 'undefined') return { view: 'main', tool: null, pathname: '/' };
+function getInitialRoute(): {
+  view: ViewType;
+  tool: ToolId | null;
+  pathname: string;
+} {
+  if (typeof window === 'undefined') {
+    return { view: 'main', tool: null, pathname: '/' };
+  }
   let path = window.location.pathname;
   if (path.length > 1 && path.endsWith('/')) {
     path = path.slice(0, -1);
   }
-  if (!path || path === '/') return { view: 'main', tool: null, pathname: '/' };
+  if (!path || path === '/') {
+    return { view: 'main', tool: null, pathname: '/' };
+  }
   if (path.startsWith('/tool/')) {
     const toolId = path.split('/')[2];
     const valid = getToolById(toolId);
     if (valid) {
-      return { view: 'main', tool: valid.id as Tool, pathname: path };
+      return { view: 'main', tool: valid.id, pathname: path };
     }
     return { view: 'not-found', tool: null, pathname: path };
   }
@@ -307,62 +71,73 @@ const getInitialState = (): { view: ViewType; tool: Tool | null; pathname: strin
     return { view: viewName, tool: null, pathname: path };
   }
   return { view: 'not-found', tool: null, pathname: path };
-};
+}
 
-const navigate = (path: string) => {
+function navigate(path: string) {
   if (typeof window !== 'undefined') {
     window.history.pushState(null, '', path);
     window.dispatchEvent(new PopStateEvent('popstate'));
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }
-};
+}
 
-function getTodayKey() {
+function getTodayUsageKey() {
   return `pdfquill_usage_${new Date().toISOString().split('T')[0]}`;
 }
 
 function readTodayUsage(): number {
   if (typeof window === 'undefined') return 0;
   try {
-    return parseInt(localStorage.getItem(getTodayKey()) || '0', 10) || 0;
+    return parseInt(localStorage.getItem(getTodayUsageKey()) || '0', 10) || 0;
   } catch {
     return 0;
   }
 }
 
 function App() {
-  const initialRoute = getInitialState();
-  const [view, setView] = useState<ViewType>(initialRoute.view);
-  const [activeTool, setActiveTool] = useState<Tool | null>(initialRoute.tool);
-  const [currentPath, setCurrentPath] = useState<string>(initialRoute.pathname);
+  const [route, setRoute] = useState(getInitialRoute);
+  const { view, tool: activeTool, pathname: currentPath } = route;
+
   const [landingFiles, setLandingFiles] = useState<File[]>([]);
+  const [workspaceFiles, setWorkspaceFiles] = useState<File[]>([]);
   const [landingError, setLandingError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastItem | null>(null);
-  const [mergeSessionKey, setMergeSessionKey] = useState(0);
+  const [toolSessionKey, setToolSessionKey] = useState(0);
   const [usedToday, setUsedToday] = useState<number>(() => readTodayUsage());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    const handlePopState = () => {
-      const state = getInitialState();
-      setView(state.view);
-      setActiveTool(state.tool);
-      setCurrentPath(state.pathname);
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-
-  useEffect(() => {
-    applyRouteSeo(currentPath, view, activeTool);
-  }, [currentPath, view, activeTool]);
   const [user, setUser] = useState<{ email: string; token: string } | null>(() =>
     isNative()
       ? { email: 'offline-user@pdfquill.local', token: 'offline-token' }
       : null,
   );
 
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('theme');
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  });
+
+  // Sync History API back/forward & scroll to top
+  useEffect(() => {
+    const handlePopState = () => {
+      setRoute(getInitialRoute());
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Update per-route title, description, canonical, OG/Twitter & robots tags
+  useEffect(() => {
+    applyRouteSeo(currentPath, view, activeTool);
+  }, [currentPath, view, activeTool]);
+
+  // Firebase auth observer (skipped in Tauri offline desktop mode)
   useEffect(() => {
     if (isNative()) return;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -378,6 +153,7 @@ function App() {
     return () => unsubscribe();
   }, []);
 
+  // Open external links in system browser on native desktop builds
   useEffect(() => {
     if (!isNative()) return;
 
@@ -405,20 +181,7 @@ function App() {
     return () => document.removeEventListener('click', handleExternalLink);
   }, []);
 
-  const logout = async () => {
-    localStorage.removeItem('user');
-    await signOut(auth);
-  };
-  const [isDarkMode, setIsDarkMode] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('theme');
-      if (saved === 'dark') return true;
-      if (saved === 'light') return false;
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    return false;
-  });
-
+  // Keep Tailwind dark class aligned with current theme
   useEffect(() => {
     const root = window.document.documentElement;
     root.classList.toggle('dark', isDarkMode);
@@ -444,150 +207,22 @@ function App() {
     }
   };
 
-  // Workspace States
-  const [files, setFiles] = useState<File[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [downloadUrl, setDownloadUrl] = useState('');
-  const [downloadUrls, setDownloadUrls] = useState<{url: string, name: string}[]>([]);
-  const [error, setError] = useState('');
-  const [splitMode, setSplitMode] = useState<'all' | 'range' | 'color'>('all');
-  const [compressLevel, setCompressLevel] = useState<'low' | 'medium' | 'high'>('medium');
-  const [pageRange, setPageRange] = useState('');
-  const [rotation, setRotation] = useState(90);
-  const [rotationMode, setRotationMode] = useState<'all' | 'specific'>('all');
-  const [rotationPages, setRotationPages] = useState('');
-  const [watermarkMode, setWatermarkMode] = useState<'text' | 'image'>('text');
-  const [watermarkText, setWatermarkText] = useState('DRAFT');
-  const [watermarkImage, setWatermarkImage] = useState<File | null>(null);
-  const [organizeAction, setOrganizeAction] = useState<'reorder' | 'delete'>('reorder');
-  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [highResPreview, setHighResPreview] = useState<string | null>(null);
-  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
-  const [imageQuality, setImageQuality] = useState(0.75);
-  const [imageScale, setImageScale] = useState(1.0);
-  const [downloadExtension, setDownloadExtension] = useState('pdf');
-
-  // OCR state
-  const [ocrLanguage, setOcrLanguage] = useState('eng');
-  const [ocrAutoRotate, setOcrAutoRotate] = useState(true);
-  const [ocrDetectQr, setOcrDetectQr] = useState(true);
-  const [ocrExtractTables, setOcrExtractTables] = useState(true);
-  const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null);
-  const [ocrTextResult, setOcrTextResult] = useState<OcrTextResult | null>(null);
-  const [bgProgress, setBgProgress] = useState<number | null>(null);
-  const [processedPreviews, setProcessedPreviews] = useState<ImageRemovalPreview[]>([]);
-
-  // HTML & Encryption state
-  const [htmlContent, setHtmlContent] = useState('');
-  const [pdfPassword, setPdfPassword] = useState('');
-
-  // Markdown conversion state
-  const [markdownResult, setMarkdownResult] = useState<MarkdownResult | null>(null);
-
-  // Thumbnail state
-  const [thumbnails, setThumbnails] = useState<PageThumbnail[]>([]);
-  const [loadingThumbnails, setLoadingThumbnails] = useState(false);
-
-  // Drag and drop state for thumbnails
-  const dragItem = useRef<number | null>(null);
-  const dragOverItem = useRef<number | null>(null);
-
-  const handleDragStart = (e: React.DragEvent<HTMLDivElement>, index: number) => {
-    dragItem.current = index;
-    e.currentTarget.classList.add('opacity-50', 'scale-95');
+  const logout = async () => {
+    localStorage.removeItem('user');
+    await signOut(auth);
   };
 
-  const handleDragEnter = (_e: React.DragEvent<HTMLDivElement>, index: number) => {
-    dragOverItem.current = index;
-  };
-
-  const handleDragEnd = (e: React.DragEvent<HTMLDivElement>) => {
-    e.currentTarget.classList.remove('opacity-50', 'scale-95');
-    if (dragItem.current !== null && dragOverItem.current !== null && dragItem.current !== dragOverItem.current) {
-      const copyThumbnails = [...thumbnails];
-      const dragItemContent = copyThumbnails[dragItem.current];
-      copyThumbnails.splice(dragItem.current, 1);
-      copyThumbnails.splice(dragOverItem.current, 0, dragItemContent);
-      dragItem.current = null;
-      dragOverItem.current = null;
-      setThumbnails(copyThumbnails);
-      
-      if (activeTool === 'organize' && organizeAction === 'reorder') {
-        setPageRange(copyThumbnails.map(t => t.pageNumber).join(','));
-      }
-    }
-  };
-
-  const selectedTool = useMemo(
-    () => tools.find((tool) => tool.id === activeTool) ?? tools[0],
-    [activeTool],
-  );
-
-  const dailyLimit = isNative() ? Infinity : (user ? 10 : 2);
+  const dailyLimit = isNative() ? Infinity : user ? 10 : 2;
 
   const consumeUsage = useCallback(() => {
-    const usageKey = getTodayKey();
     const next = readTodayUsage() + 1;
     try {
-      localStorage.setItem(usageKey, next.toString());
+      localStorage.setItem(getTodayUsageKey(), next.toString());
     } catch {
       // Ignore storage errors
     }
     setUsedToday(next);
   }, []);
-
-  const selectTool = (tool: Tool, incomingFiles?: File[]) => {
-    const toolConfig = tools.find((t) => t.id === tool);
-    if (toolConfig?.requiresUser && !user) {
-      const msg = `Sign in with Google to use ${toolConfig.label}. It is free and raises your daily limit to 10 runs.`;
-      setLandingError(msg);
-      setError(msg);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    setLandingError(null);
-    setActiveTool(tool);
-    if (tool === 'merge') {
-      setMergeSessionKey((k) => k + 1);
-    }
-    navigate(`/tool/${tool}`);
-
-    if (incomingFiles && incomingFiles.length > 0) {
-      setFiles(incomingFiles);
-      setLandingFiles([]);
-    } else if (landingFiles.length > 0) {
-      setFiles(landingFiles);
-      setLandingFiles([]);
-    } else {
-      setFiles([]);
-    }
-
-    setDownloadUrl('');
-    setDownloadUrls([]);
-    setError('');
-    setWatermarkImage(null);
-    setThumbnails([]);
-    setOcrProgress(null);
-    setOcrTextResult(null);
-    setBgProgress(null);
-    setProcessedPreviews([]);
-    setImageScale(1.0);
-    setImageQuality(0.75);
-    setMarkdownResult(null);
-  };
-
-  const handleSearchClick = () => {
-    if (view !== 'main' || activeTool !== null) {
-      navigate('/');
-      window.setTimeout(() => {
-        searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        searchInputRef.current?.focus();
-      }, 60);
-    } else {
-      searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      searchInputRef.current?.focus();
-    }
-  };
 
   const handleNativeDownload = useCallback(async (url: string, defaultName: string) => {
     try {
@@ -596,16 +231,12 @@ function App() {
 
       const response = await fetch(url);
       const blob = await response.blob();
-      const arrayBuffer = await blob.arrayBuffer();
-      const uint8Array = new Uint8Array(arrayBuffer);
-
+      const uint8Array = new Uint8Array(await blob.arrayBuffer());
       const extension = defaultName.split('.').pop() || '*';
+
       const savePath = await save({
         defaultPath: defaultName,
-        filters: [{
-          name: extension.toUpperCase(),
-          extensions: [extension]
-        }]
+        filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
       });
 
       if (savePath) {
@@ -613,7 +244,12 @@ function App() {
       }
     } catch (err) {
       console.error('Error saving file natively:', err);
-      alert('Error saving file natively: ' + err);
+      setToast({
+        id: `save-err-${Date.now()}`,
+        message: 'Could not save the file on this device. Please try again.',
+        tone: 'error',
+        durationMs: 5000,
+      });
     }
   }, []);
 
@@ -633,2539 +269,189 @@ function App() {
     [handleNativeDownload],
   );
 
-  const goHome = () => {
-    navigate('/');
-  };
+  const selectTool = (toolId: ToolId, incomingFiles?: File[]) => {
+    const toolConfig = getToolById(toolId);
+    if (!toolConfig) return;
 
-  const handleDownloadPreviewPdf = async () => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) return;
-    try {
-      const arrayBuffer = await files[0].arrayBuffer();
-      const sourceDoc = await PDFDocument.load(arrayBuffer);
-      const newDoc = await PDFDocument.create();
-      const [copiedPage] = await newDoc.copyPages(sourceDoc, [thumbnails[previewIndex].pageNumber - 1]);
-      newDoc.addPage(copiedPage);
-      const pdfBytes = await newDoc.save();
-      
-      const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `page-${thumbnails[previewIndex].pageNumber}-${files[0].name}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const handleDownloadPreviewPng = async () => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) return;
-    try {
-      let dataUrl = highResPreview;
-      if (!dataUrl) {
-        dataUrl = await getPageImage(files[0], thumbnails[previewIndex].pageNumber, 2000);
+    if (toolConfig.requiresUser && !user) {
+      const msg = `Sign in with Google to use ${toolConfig.label}. It is free and raises your daily limit to 10 runs.`;
+      setLandingError(msg);
+      if (view !== 'main' || activeTool !== null) {
+        navigate('/');
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `page-${thumbnails[previewIndex].pageNumber}-${files[0].name.replace(/\.[^/.]+$/, "")}.png`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  // Generate thumbnails when files change (for single-file PDF tools)
-  useEffect(() => {
-    if (files.length === 0 || activeTool === 'convert' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') {
-      Promise.resolve().then(() => setThumbnails([]));
       return;
     }
-    // For merge, don't auto-generate thumbnails (multiple files)
-    // For single-file tools, generate thumbnails of the first file
-    if (activeTool !== 'merge' && files.length >= 1 && files[0].type === 'application/pdf') {
-      Promise.resolve().then(() => {
-        setLoadingThumbnails(true);
-        generateThumbnails(files[0], 180)
-          .then((t) => setThumbnails(t))
-          .catch(() => setThumbnails([]))
-          .finally(() => setLoadingThumbnails(false));
-      });
+
+    setLandingError(null);
+    if (incomingFiles && incomingFiles.length > 0) {
+      setWorkspaceFiles(incomingFiles);
+      setLandingFiles([]);
+    } else if (landingFiles.length > 0) {
+      setWorkspaceFiles(landingFiles);
+      setLandingFiles([]);
     } else {
-      Promise.resolve().then(() => setThumbnails([]));
+      setWorkspaceFiles([]);
     }
-  }, [files, activeTool]);
+    setToolSessionKey((k) => k + 1);
+    navigate(`/tool/${toolId}`);
+  };
 
-  // Fetch high-res image when preview index changes
-  useEffect(() => {
-    if (previewIndex === null || !files[0] || !thumbnails[previewIndex]) {
-      Promise.resolve().then(() => setHighResPreview(null));
-      return;
-    }
+  const goHome = () => navigate('/');
 
-    let isMounted = true;
-    Promise.resolve().then(() => {
-      if (isMounted) setIsLoadingPreview(true);
-    });
-
-    getPageImage(files[0], thumbnails[previewIndex].pageNumber)
-      .then((dataUrl) => {
-        if (isMounted) {
-          setHighResPreview(dataUrl);
-          setIsLoadingPreview(false);
-        }
-      })
-      .catch(err => {
-        console.error('Failed to load high-res preview:', err);
-        if (isMounted) setIsLoadingPreview(false);
-      });
-
-    return () => { isMounted = false; };
-  }, [previewIndex, files, thumbnails]);
-
-  // Clean up object URLs created during background removal to prevent memory leaks
-  useEffect(() => {
-    return () => {
-      processedPreviews.forEach((item) => {
-        URL.revokeObjectURL(item.originalUrl);
-        URL.revokeObjectURL(item.processedUrl);
-      });
-    };
-  }, [processedPreviews]);
-
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    if (!event.target.files || event.target.files.length === 0) return;
-    const newFiles = Array.from(event.target.files);
-    
-    if (selectedTool.multiple) {
-      setFiles((current) => [...current, ...newFiles]);
+  const handleSearchClick = () => {
+    if (view !== 'main' || activeTool !== null) {
+      navigate('/');
+      window.setTimeout(() => {
+        searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        searchInputRef.current?.focus();
+      }, 60);
     } else {
-      setFiles([newFiles[0]]);
-    }
-    setDownloadUrl('');
-    setDownloadUrls([]);
-    setError('');
-    event.target.value = '';
-  };
-
-  const handleDragOver = (e: React.DragEvent<HTMLLabelElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLLabelElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const newFiles = Array.from(e.dataTransfer.files);
-      if (selectedTool.multiple) {
-        setFiles((current) => [...current, ...newFiles]);
-      } else {
-        setFiles([newFiles[0]]);
-      }
-      setDownloadUrl('');
-      setDownloadUrls([]);
-      setError('');
+      searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      searchInputRef.current?.focus();
     }
   };
 
-  const removeFile = (index: number) => {
-    setFiles((currentFiles) => currentFiles.filter((_file, fileIndex) => fileIndex !== index));
-  };
-
-  const processFile = async () => {
-    if (files.length === 0 && !(activeTool === 'html-to-pdf' && htmlContent.trim().length > 0)) return;
-
-    // Rate Limiting Logic
-    const today = new Date().toISOString().split('T')[0];
-    const userLimit = isNative() ? Infinity : (user ? 10 : 2); // Anonymous limit is 2, logged-in limit is 10
-    const usageKey = `pdfquill_usage_${today}`;
-    const currentUsage = parseInt(localStorage.getItem(usageKey) || '0', 10);
-
-    if (currentUsage >= userLimit) {
-      setError(`Daily processing limit exceeded (${userLimit} max). ${!user ? 'Please sign in to increase your limit to 10.' : 'Please try again tomorrow.'}`);
-      return;
-    }
-
-    if (activeTool === 'watermark' && watermarkMode === 'image' && !watermarkImage) {
-      setError('Choose a watermark image first.');
-      return;
-    }
-
-    setLoading(true);
-    setError('');
-    setDownloadUrl('');
-    setOcrProgress(null);
-    setOcrTextResult(null);
-    setBgProgress(null);
-    setProcessedPreviews([]);
-    setDownloadUrls([]);
-    setMarkdownResult(null);
-
-    try {
-      let resultUrl: string | { url: string; name: string }[] = '';
-      if (activeTool === 'merge') {
-        resultUrl = await mergePdfs(files);
-      } else if (activeTool === 'split') {
-        resultUrl = await splitPdf(files[0], splitMode, pageRange);
-      } else if (activeTool === 'compress') {
-        resultUrl = await compressPdf(files[0], compressLevel);
-      } else if (activeTool === 'rotate') {
-        resultUrl = await rotatePdf(files[0], rotation, rotationMode, rotationPages);
-      } else if (activeTool === 'watermark') {
-        resultUrl = await watermarkPdf(files[0], watermarkMode, watermarkText, watermarkImage);
-      } else if (activeTool === 'page-numbers') {
-        resultUrl = await addPageNumbers(files[0]);
-      } else if (activeTool === 'organize') {
-        resultUrl = await organizePdf(files[0], organizeAction, pageRange);
-      } else if (activeTool === 'convert') {
-        resultUrl = await imagesToPdf(files);
-      } else if (activeTool === 'pdf-to-image') {
-        const result: ConversionResult = await pdfToImages(files[0]);
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'compress-image') {
-        const result: ConversionResult = await compressImages(files, imageQuality, imageScale);
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'svg-to-png') {
-        const result = await svgToPng(files, imageScale);
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'jpg-to-png') {
-        const result = await convertImageFormat(files, 'png');
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'png-to-jpg') {
-        const result = await convertImageFormat(files, 'jpeg', { quality: imageQuality });
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'image-to-webp') {
-        const result = await convertImageFormat(files, 'webp', { quality: imageQuality });
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'webp-to-jpg') {
-        const result = await convertImageFormat(files, 'jpeg', { quality: imageQuality });
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-      } else if (activeTool === 'remove-bg') {
-        const result: ImageRemovalResult = await removeBackground(files, setBgProgress);
-        resultUrl = result.url;
-        setDownloadExtension(result.extension);
-        setProcessedPreviews(result.previews);
-      } else if (activeTool === 'ocr') {
-        resultUrl = await ocrMakeSearchable(files[0], { language: ocrLanguage, autoRotate: ocrAutoRotate, detectQr: ocrDetectQr, extractTables: ocrExtractTables }, setOcrProgress);
-      } else if (activeTool === 'ocr-extract') {
-        const textResult = await ocrExtractText(files[0], { language: ocrLanguage, autoRotate: ocrAutoRotate, detectQr: ocrDetectQr, extractTables: ocrExtractTables }, setOcrProgress);
-        setOcrTextResult(textResult);
-        // No download URL for extract — we show the text inline
-        resultUrl = '';
-      } else if (activeTool === 'flatten-pdf') {
-        resultUrl = await flattenPdf(files[0]);
-      } else if (activeTool === 'protect-pdf') {
-        if (!pdfPassword) throw new Error('Password is required to lock the PDF.');
-        resultUrl = await protectPdf(files[0], pdfPassword);
-      } else if (activeTool === 'unlock-pdf') {
-        if (!pdfPassword) throw new Error('Password is required to unlock the PDF.');
-        resultUrl = await unlockPdf(files[0], pdfPassword);
-      } else if (activeTool === 'html-to-pdf') {
-        let content = htmlContent;
-        if (files.length > 0) {
-          content = await files[0].text();
-        }
-        if (!content.trim()) throw new Error('Please enter some HTML or upload an HTML file.');
-        
-        const element = document.createElement('div');
-        element.innerHTML = content;
-        
-        const blob = await html2pdf().from(element).output('blob');
-        resultUrl = URL.createObjectURL(blob);
-      } else if (activeTool === 'pdf-to-markdown') {
-        const mdResult = await pdfToMarkdown(files[0]);
-        setMarkdownResult(mdResult);
-        // No direct download URL — we show the markdown inline with download buttons
-        resultUrl = '';
-      }
-      
-      if (Array.isArray(resultUrl)) {
-        setDownloadUrls(resultUrl);
-      } else {
-        setDownloadUrl(resultUrl);
-      }
-      
-      // Increment usage on success
-      localStorage.setItem(usageKey, (currentUsage + 1).toString());
-      setUsedToday(currentUsage + 1);
-    } catch (requestError: unknown) {
-      if (requestError instanceof Error) {
-        setError(requestError.message);
-      } else {
-        setError('Operation failed.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const hasRequiredRange =
-    activeTool === 'organize'
-      ? pageRange.trim().length > 0
-      : activeTool === 'split' && splitMode === 'range'
-        ? pageRange.trim().length > 0
-        : activeTool === 'rotate' && rotationMode === 'specific'
-          ? rotationPages.trim().length > 0
-          : true;
-  const canProcess =
-    !loading &&
-    hasRequiredRange &&
-    (files.length > 0 || (activeTool === 'html-to-pdf' && htmlContent.trim().length > 0));
+  const selectedTool = activeTool ? getToolById(activeTool) : undefined;
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="flex min-h-dvh flex-col bg-[var(--desk)] text-[var(--ink-text)]">
-      <PaperHeader
-        activePath={currentPath}
-        isDarkMode={isDarkMode}
-        onToggleTheme={toggleTheme}
-        user={user}
-        onNavigate={(path) => {
-          setLandingError(null);
-          navigate(path);
-        }}
-        onLogout={logout}
-        onSearchClick={handleSearchClick}
-      />
+      <div className="flex min-h-dvh flex-col bg-[var(--desk)] text-[var(--ink-text)]">
+        <PaperHeader
+          activePath={currentPath}
+          isDarkMode={isDarkMode}
+          onToggleTheme={toggleTheme}
+          user={user}
+          onNavigate={(path) => {
+            setLandingError(null);
+            navigate(path);
+          }}
+          onLogout={logout}
+          onSearchClick={handleSearchClick}
+        />
 
-      <main className="flex-1 pb-14">
-        {view === 'not-found' ? (
-          <NotFoundView
-            pathname={currentPath}
-            onNavigate={navigate}
-            onSelectTool={(toolId) => selectTool(toolId as Tool)}
-          />
-        ) : view !== 'main' ? (
-          <div className={cn("px-4 sm:px-6 lg:px-8 py-12 mx-auto", view === 'docs' ? "max-w-[1180px]" : "max-w-4xl")}>
-            {view === 'pricing' && <PricingView user={user} />}
-            {view === 'solutions' && <SolutionsView />}
-            {view === 'privacy' && <PrivacyView />}
-            {view === 'terms' && <TermsView />}
-            {view === 'login' && <LoginView onLogin={(u) => { setUser(u); navigate('/'); localStorage.setItem('user', JSON.stringify(u)); }} />}
-            {view === 'docs' && <DocsView />}
-            {view === 'get-started' && <GetStartedView />}
-            <button type="button" onClick={goHome} className="mt-10 desk-btn desk-btn-secondary">Back to desk</button>
-          </div>
-        ) : activeTool === null ? (
-          <HomeDesk
-            user={user}
-            droppedFiles={landingFiles}
-            onDroppedFilesChange={(nextFiles) => {
-              setLandingFiles(nextFiles);
-              if (nextFiles.length > 0) setLandingError(null);
-            }}
-            onSelectTool={(toolId, passedFiles) => selectTool(toolId as Tool, passedFiles)}
-            onNavigate={navigate}
-            landingError={landingError}
-            onDismissError={() => setLandingError(null)}
-            searchInputRef={searchInputRef}
-          />
-        ) : selectedTool.requiresUser && !user ? (
-          <section className="mx-auto max-w-xl px-4 py-14 sm:px-6">
-            <div className="paper-sheet p-6 sm:p-8">
-              <p className="mb-2 text-xs font-semibold text-[var(--pencil-red-text)]">
-                Sign in required
-              </p>
-              <h1 className="text-2xl font-bold text-[var(--ink-text)]">
-                {selectedTool.label} needs an account
-              </h1>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--ink-muted)]">
-                Sign in with Google to use {selectedTool.label}. Your files still stay on your device, and your daily limit increases from 2 to 10 runs.
-              </p>
-              <div className="mt-6 flex flex-wrap gap-3">
-                <button type="button" onClick={() => navigate('/login')} className="desk-btn desk-btn-primary">
-                  Log in with Google
-                </button>
-                <button type="button" onClick={goHome} className="desk-btn desk-btn-secondary">
-                  Back to all tools
-                </button>
-              </div>
-            </div>
-          </section>
-        ) : activeTool === 'merge' ? (
-          <MergeWorkspace
-            key={mergeSessionKey}
-            initialFiles={files}
-            user={user}
-            dailyLimit={dailyLimit}
-            usedToday={usedToday}
-            onConsumeUsage={consumeUsage}
-            onBack={goHome}
-            onOpenTool={(toolId, passedFiles) => selectTool(toolId, passedFiles)}
-            onToast={setToast}
-            onDownload={handleDeskDownload}
-          />
-        ) : (
-          // Workspace View (remaining 21 tools — scheduled for batch 3 migration)
-          <div className="px-6 py-12">
-            <div className="mx-auto max-w-7xl">
-              <motion.button
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
+        <main className="flex-1 pb-14">
+          {view === 'not-found' ? (
+            <NotFoundView
+              pathname={currentPath}
+              onNavigate={navigate}
+              onSelectTool={(toolId) => selectTool(toolId)}
+            />
+          ) : view !== 'main' ? (
+            <div className="mx-auto w-full max-w-[1180px] px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+              {view === 'pricing' && (
+                <PricingView user={user} onNavigate={navigate} />
+              )}
+              {view === 'solutions' && (
+                <SolutionsView onSelectTool={(id) => selectTool(id)} />
+              )}
+              {view === 'privacy' && <PrivacyView />}
+              {view === 'terms' && <TermsView />}
+              {view === 'login' && (
+                <LoginView
+                  onLogin={(u) => {
+                    setUser(u);
+                    localStorage.setItem('user', JSON.stringify(u));
+                    navigate('/');
+                  }}
+                />
+              )}
+              {view === 'docs' && (
+                <DocsView onSelectTool={(id) => selectTool(id)} />
+              )}
+              {view === 'get-started' && (
+                <GetStartedView
+                  onNavigate={navigate}
+                  onSelectTool={(id) => selectTool(id)}
+                />
+              )}
+              <button
+                type="button"
                 onClick={goHome}
-                className="mb-8 flex items-center gap-2 text-slate-600 dark:text-slate-400 hover:text-primary transition-colors font-semibold text-sm"
+                className="desk-btn desk-btn-secondary mt-10"
               >
-                <ArrowLeft size={16} /> Back to all tools
-              </motion.button>
-              
-              <motion.header
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mb-12 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <h2 className="text-4xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight">{selectedTool.label}</h2>
-                  <p className="mt-3 text-lg text-slate-600 dark:text-slate-400 max-w-xl">{selectedTool.description}</p>
-                </div>
-                <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary shadow-inner border border-primary/20">
-                  <selectedTool.lucideIcon size={40} strokeWidth={1.5} />
-                </div>
-              </motion.header>
-
-              <div className="flex flex-col lg:flex-row gap-8 items-start">
-                <section className="flex-1 w-full grid gap-8">
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.1 }}
-                  className="card p-8 group relative"
-                >
-                  <input
-                    id="file-input"
-                    type="file"
-                    className="hidden"
-                    multiple={selectedTool.multiple}
-                    accept={
-                      activeTool === 'svg-to-png' ? '.svg' :
-                      activeTool === 'jpg-to-png' ? '.jpg,.jpeg,.webp' :
-                      activeTool === 'png-to-jpg' ? '.png,.webp' :
-                      activeTool === 'image-to-webp' ? '.jpg,.jpeg,.png' :
-                      activeTool === 'webp-to-jpg' ? '.webp' :
-                      selectedTool.acceptsImages ? '.png,.jpg,.jpeg,.webp' :
-                      activeTool === 'html-to-pdf' ? '.html,.htm' : '.pdf'
-                    }
-                    onChange={handleFileChange}
-                  />
-                  <label
-                    htmlFor="file-input"
-                    onDragOver={handleDragOver}
-                    onDrop={handleDrop}
-                    className={cn(
-                      'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-all duration-300',
-                      files.length > 0
-                        ? 'border-primary bg-primary/5 text-primary'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-primary/50 group-hover:bg-white dark:group-hover:bg-slate-900 shadow-inner'
-                    )}
-                  >
-                    <div className={cn(
-                      "w-16 h-16 rounded-full flex items-center justify-center mb-6 transition-all duration-300",
-                      files.length > 0 ? "bg-primary text-white scale-110" : "bg-white dark:bg-slate-800 text-slate-400 group-hover:text-primary group-hover:scale-110 shadow-sm"
-                    )}>
-                      <Upload size={32} />
-                    </div>
-                    <span className="text-xl font-bold text-slate-900 dark:text-white mb-2">
-                      {files.length > 0 ? `${files.length} files selected` : `Drop your ${
-                        activeTool === 'svg-to-png' ? 'SVG files' :
-                        activeTool === 'jpg-to-png' ? 'JPG images' :
-                        activeTool === 'png-to-jpg' ? 'PNG images' :
-                        activeTool === 'image-to-webp' ? 'JPG/PNG images' :
-                        activeTool === 'webp-to-jpg' ? 'WebP images' :
-                        selectedTool.acceptsImages ? 'images' :
-                        activeTool === 'html-to-pdf' ? 'HTML files' : 'PDFs'
-                      } here`}
-                    </span>
-                    <p className="text-slate-500 dark:text-slate-400 max-w-xs">
-                      {selectedTool.multiple ? 'Click to browse or drag and drop multiple files' : 'Select a single file to begin processing'}
-                    </p>
-                  </label>
-                </motion.div>
-
-                {files.length > 0 && (
-                <motion.div
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="card p-6"
-                  >
-                    <div className="mb-6 flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        {`Queue (${files.length})`}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => { setFiles([]); setThumbnails([]); }}
-                        className="text-xs font-bold text-red-500 hover:text-red-600 transition-colors"
-                      >
-                        REMOVE ALL
-                      </button>
-                    </div>
-                    <div className="grid gap-3">
-                      {files.map((file, index) => (
-                        <motion.div
-                          initial={{ opacity: 0, x: -10 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          key={`${file.name}-${index}`}
-                          className="flex items-center justify-between gap-4 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 px-4 py-3 group/item"
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white dark:bg-slate-800 text-primary shadow-sm border border-slate-100 dark:border-slate-700">
-                              {file.type.startsWith('image/') ? <FileImage size={20} /> : <FileText size={20} />}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-bold text-slate-900 dark:text-white">{file.name}</p>
-                              <p className="text-xs font-medium text-slate-500">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => removeFile(index)}
-                              className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-all"
-                              aria-label={`Remove ${file.name}`}
-                            >
-                              <Trash2 size={18} />
-                            </button>
-                          </div>
-                        </motion.div>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-
-                {/* Page Thumbnails Grid */}
-                {files.length > 0 && activeTool !== 'convert' && activeTool !== 'compress-image' && activeTool !== 'remove-bg' && activeTool !== 'svg-to-png' && activeTool !== 'jpg-to-png' && activeTool !== 'png-to-jpg' && activeTool !== 'image-to-webp' && activeTool !== 'webp-to-jpg' && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.15 }}
-                    className="card p-6"
-                  >
-                    <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        Page Preview
-                      </h3>
-                      {activeTool === 'organize' && organizeAction === 'reorder' && (
-                        <p className="text-sm text-primary bg-primary/10 px-3 py-1.5 rounded-md flex items-center gap-2 font-medium">
-                          <AlertCircle size={16} />
-                          You can also drag pages in page preview to organize in order
-                        </p>
-                      )}
-                    </div>
-                    {loadingThumbnails ? (
-                      <div className="flex flex-col items-center justify-center py-12 gap-3">
-                        <Loader2 className="animate-spin text-primary" size={32} />
-                        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Rendering pages…</p>
-                      </div>
-                    ) : thumbnails.length > 0 ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                        {thumbnails.map((thumb, index) => (
-                          <div
-                            key={thumb.pageNumber}
-                            draggable={activeTool === 'organize' && organizeAction === 'reorder'}
-                            onDragStart={(e) => handleDragStart(e, index)}
-                            onDragEnter={(e) => handleDragEnter(e, index)}
-                            onDragEnd={handleDragEnd}
-                            onDragOver={(e) => e.preventDefault()}
-                            className={cn(
-                              "group/thumb flex flex-col items-center gap-2 transition-all duration-200",
-                              activeTool === 'organize' && organizeAction === 'reorder' && "cursor-grab active:cursor-grabbing"
-                            )}
-                          >
-                            <div 
-                              className="relative rounded-xl border-2 border-slate-100 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-sm hover:border-primary/40 hover:shadow-md transition-all duration-200 cursor-pointer group/overlay"
-                              onClick={() => setPreviewIndex(index)}
-                            >
-                              <img
-                                src={thumb.dataUrl}
-                                alt={`Page ${thumb.pageNumber}`}
-                                className="w-full h-auto block"
-                                loading="lazy"
-                              />
-                              <div className="absolute inset-0 bg-black/0 group-hover/overlay:bg-black/20 transition-colors flex items-center justify-center">
-                                <Maximize2 className="text-white opacity-0 group-hover/overlay:opacity-100 transition-opacity drop-shadow-md" size={32} />
-                              </div>
-                            </div>
-                            <span className="text-xs font-bold text-slate-500 dark:text-slate-400 group-hover/thumb:text-primary transition-colors">
-                              {thumb.pageNumber}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-sm text-slate-400 dark:text-slate-500 text-center py-8">No pages to preview.</p>
-                    )}
-                  </motion.div>
-                )}
-
-                {/* Page Preview Modal */}
-                <AnimatePresence>
-                  {previewIndex !== null && thumbnails[previewIndex] && (
-                    <motion.div
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/95 backdrop-blur-sm"
-                      onClick={() => setPreviewIndex(null)}
-                    >
-                      <div className="absolute top-4 sm:top-6 left-4 sm:left-6 text-white font-medium bg-slate-800/80 px-3 sm:px-4 py-2 rounded-lg border border-slate-700 shadow-lg z-10 max-w-[45vw] sm:max-w-[60vw] truncate text-xs sm:text-base">
-                        Page Preview for {files[0]?.name}
-                      </div>
-                      
-                      <div className="absolute top-4 sm:top-6 right-4 sm:right-6 flex items-center gap-2 sm:gap-3 z-10">
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); handleDownloadPreviewPdf(); }} 
-                          className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 shadow transition-all text-xs sm:text-sm font-medium"
-                          title="Download PDF Page"
-                        >
-                          <Download size={16} /> <span className="hidden sm:inline">PDF</span>
-                        </button>
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); handleDownloadPreviewPng(); }} 
-                          className="flex items-center gap-2 px-2 sm:px-3 py-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow transition-all text-xs sm:text-sm font-medium"
-                          title="Download PNG Image"
-                        >
-                          <Download size={16} /> <span className="hidden sm:inline">PNG</span>
-                        </button>
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); setPreviewIndex(null); }}
-                          className="p-2 text-white/70 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition-all shadow border border-slate-700 ml-1 sm:ml-2"
-                        >
-                          <X size={20} />
-                        </button>
-                      </div>
-
-                      {/* Desktop Side Arrows */}
-                      {previewIndex > 0 && (
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex - 1); }}
-                          className="hidden sm:flex absolute left-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-all z-10"
-                        >
-                          <ChevronLeft size={32} />
-                        </button>
-                      )}
-                      
-                      <motion.div 
-                        initial={{ scale: 0.9, opacity: 0 }}
-                        animate={{ scale: 1, opacity: 1 }}
-                        exit={{ scale: 0.9, opacity: 0 }}
-                        className="relative max-w-[95vw] max-h-[85vh] sm:max-h-[95vh] flex flex-col items-center pb-16 sm:pb-0"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="relative flex items-center justify-center min-h-[40vh] sm:min-h-[50vh] min-w-[50vw]">
-                          {isLoadingPreview && !highResPreview && (
-                            <div className="absolute inset-0 flex items-center justify-center z-10 bg-slate-900/20 backdrop-blur-sm rounded-lg">
-                              <Loader2 className="animate-spin text-white" size={48} />
-                            </div>
-                          )}
-                          <img 
-                            src={highResPreview || thumbnails[previewIndex].dataUrl} 
-                            alt={`Page ${thumbnails[previewIndex].pageNumber}`}
-                            className={cn(
-                              "max-w-[90vw] max-h-[80vh] sm:max-h-[90vh] object-contain rounded-lg shadow-2xl bg-white transition-opacity duration-300",
-                              isLoadingPreview && !highResPreview ? "opacity-50 blur-sm" : "opacity-100"
-                            )}
-                          />
-                        </div>
-                        
-                        {/* Desktop Page Number */}
-                        <div className="hidden sm:block mt-6 px-6 py-2 bg-slate-800 rounded-full text-white font-medium text-sm border border-slate-700 shadow-lg">
-                          Page {thumbnails[previewIndex].pageNumber} of {thumbnails.length}
-                        </div>
-                      </motion.div>
-                      
-                      {/* Mobile Bottom Navigation Bar */}
-                      <div className="sm:hidden fixed bottom-6 left-1/2 -translate-x-1/2 flex items-center justify-between w-[90vw] max-w-sm bg-slate-800/95 backdrop-blur px-4 py-2 rounded-full border border-slate-700 shadow-2xl z-20">
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex - 1); }}
-                          disabled={previewIndex === 0}
-                          className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-all rounded-full hover:bg-white/10"
-                        >
-                          <ChevronLeft size={28} />
-                        </button>
-                        <div className="text-white font-medium text-sm">
-                          Page {thumbnails[previewIndex].pageNumber} of {thumbnails.length}
-                        </div>
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex + 1); }}
-                          disabled={previewIndex === thumbnails.length - 1}
-                          className="p-3 text-white/70 hover:text-white disabled:opacity-30 transition-all rounded-full hover:bg-white/10"
-                        >
-                          <ChevronRight size={28} />
-                        </button>
-                      </div>
-
-                      {/* Desktop Side Arrows */}
-                      {previewIndex < thumbnails.length - 1 && (
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); setPreviewIndex(previewIndex + 1); }}
-                          className="hidden sm:flex absolute right-6 top-1/2 -translate-y-1/2 p-3 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full transition-all z-10"
-                        >
-                          <ChevronRight size={32} />
-                        </button>
-                      )}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Previews & Downloads (Wide Layout) */}
-                <AnimatePresence>
-                  {activeTool === 'remove-bg' && processedPreviews.length > 0 && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="card p-6 border border-slate-200 dark:border-slate-800"
-                    >
-                      <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-6">
-                        Background Removal Preview
-                      </h3>
-                      <div className="grid gap-8">
-                        {processedPreviews.map((preview, index) => (
-                          <div key={index} className="flex flex-col gap-4 border-b border-slate-100 dark:border-slate-800 last:border-b-0 pb-6 last:pb-0">
-                            {processedPreviews.length > 1 && (
-                              <span className="text-sm font-bold text-slate-700 dark:text-slate-300">{preview.name}</span>
-                            )}
-                            <div className="grid sm:grid-cols-2 gap-6">
-                              <div className="flex flex-col gap-2">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Original</span>
-                                <div className="h-64 sm:h-80 w-full bg-slate-50 dark:bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center p-4 border border-slate-200 dark:border-slate-800">
-                                  <img src={preview.originalUrl} alt="Original" className="max-w-full max-h-full object-contain rounded" />
-                                </div>
-                              </div>
-                              <div className="flex flex-col gap-2">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Background Removed</span>
-                                <div 
-                                  className="h-64 sm:h-80 w-full rounded-xl overflow-hidden flex items-center justify-center p-4 border border-slate-200 dark:border-slate-800"
-                                  style={{ 
-                                    backgroundImage: isDarkMode
-                                      ? 'conic-gradient(#1e293b 25%, #0f172a 0 50%, #1e293b 0 75%, #0f172a 0)'
-                                      : 'conic-gradient(#f1f5f9 25%, #e2e8f0 0 50%, #f1f5f9 0 75%, #e2e8f0 0)', 
-                                    backgroundSize: '20px 20px' 
-                                  }}
-                                >
-                                  <img src={preview.processedUrl} alt="Background Removed" className="max-w-full max-h-full object-contain drop-shadow-lg" />
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </motion.div>
-                  )}
-
-
-                </AnimatePresence>
-                </section>
-
-                <aside className="w-full lg:w-[380px] shrink-0 grid gap-8 lg:sticky lg:top-28">
-                  <motion.div
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.2 }}
-                    className="card p-8"
-                  >
-                  <ToolOptions
-                    activeTool={activeTool}
-                    files={files}
-                    user={user}
-                    setError={setError}
-                    compressLevel={compressLevel}
-                    setCompressLevel={setCompressLevel}
-                    splitMode={splitMode}
-                    setSplitMode={setSplitMode}
-                    pageRange={pageRange}
-                    setPageRange={setPageRange}
-                    rotation={rotation}
-                    setRotation={setRotation}
-                    rotationMode={rotationMode}
-                    setRotationMode={setRotationMode}
-                    rotationPages={rotationPages}
-                    setRotationPages={setRotationPages}
-                    watermarkMode={watermarkMode}
-                    setWatermarkMode={setWatermarkMode}
-                    watermarkText={watermarkText}
-                    setWatermarkText={setWatermarkText}
-                    setWatermarkImage={setWatermarkImage}
-                    organizeAction={organizeAction}
-                    setOrganizeAction={setOrganizeAction}
-                    imageQuality={imageQuality}
-                    setImageQuality={setImageQuality}
-                    imageScale={imageScale}
-                    setImageScale={setImageScale}
-                    ocrLanguage={ocrLanguage}
-                    setOcrLanguage={setOcrLanguage}
-                    ocrAutoRotate={ocrAutoRotate}
-                    setOcrAutoRotate={setOcrAutoRotate}
-                    ocrDetectQr={ocrDetectQr}
-                    setOcrDetectQr={setOcrDetectQr}
-                    ocrExtractTables={ocrExtractTables}
-                    setOcrExtractTables={setOcrExtractTables}
-                    htmlContent={htmlContent}
-                    setHtmlContent={setHtmlContent}
-                    pdfPassword={pdfPassword}
-                    setPdfPassword={setPdfPassword}
-                  />
-
+                Back to desk
+              </button>
+            </div>
+          ) : !activeTool || !selectedTool ? (
+            <HomeDesk
+              user={user}
+              droppedFiles={landingFiles}
+              onDroppedFilesChange={(nextFiles) => {
+                setLandingFiles(nextFiles);
+                if (nextFiles.length > 0) setLandingError(null);
+              }}
+              onSelectTool={(toolId, passedFiles) => selectTool(toolId, passedFiles)}
+              onNavigate={navigate}
+              landingError={landingError}
+              onDismissError={() => setLandingError(null)}
+              searchInputRef={searchInputRef}
+            />
+          ) : selectedTool.requiresUser && !user ? (
+            <section className="mx-auto max-w-xl px-4 py-14 sm:px-6">
+              <div className="paper-sheet p-6 sm:p-8">
+                <p className="mb-2 text-xs font-semibold text-[var(--pencil-red-text)]">
+                  Sign in required
+                </p>
+                <h1 className="text-2xl font-bold text-[var(--ink-text)]">
+                  {selectedTool.label} needs an account
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-[var(--ink-muted)]">
+                  Sign in with Google to use {selectedTool.label}. Your files still stay on your device, and your daily limit increases from 2 to 10 runs.
+                </p>
+                <div className="mt-6 flex flex-wrap gap-3">
                   <button
                     type="button"
-                    onClick={processFile}
-                    disabled={!canProcess}
-                    className={cn(
-                      'btn btn-primary mt-8 w-full py-4 text-lg shadow-xl shadow-primary/20',
-                      !canProcess && 'opacity-50 grayscale cursor-not-allowed'
-                    )}
+                    onClick={() => navigate('/login')}
+                    className="desk-btn desk-btn-primary"
                   >
-                    {loading ? <Loader2 className="animate-spin mr-2" size={24} /> : <selectedTool.lucideIcon className="mr-2" size={24} />}
-                    {loading ? 'Processing...' : `Start ${selectedTool.label}`}
+                    Log in with Google
                   </button>
-
-                  {/* OCR Progress Display */}
-                  {loading && ocrProgress && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="mt-6 rounded-2xl border border-blue-100 dark:border-blue-900/30 bg-blue-50 dark:bg-blue-900/10 p-6"
-                    >
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="text-xs font-black uppercase tracking-widest text-blue-500 dark:text-blue-400">
-                          {ocrProgress.phase === 'rendering' && '📄 Rendering page'}
-                          {ocrProgress.phase === 'recognizing' && '🔍 Recognizing text'}
-                          {ocrProgress.phase === 'building' && '🏗️ Building PDF'}
-                        </span>
-                        <span className="text-sm font-bold text-blue-600 dark:text-blue-300">
-                          Page {ocrProgress.currentPage} of {ocrProgress.totalPages}
-                        </span>
-                      </div>
-                      <div className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden">
-                        <motion.div
-                          className="h-full bg-gradient-to-r from-blue-500 to-primary rounded-full"
-                          initial={{ width: 0 }}
-                          animate={{ width: `${ocrProgress.percent}%` }}
-                          transition={{ duration: 0.3, ease: 'easeOut' }}
-                        />
-                      </div>
-                      <p className="mt-2 text-xs font-medium text-blue-500 dark:text-blue-400 text-right">{ocrProgress.percent}%</p>
-                    </motion.div>
-                  )}
-
-                  {/* Background Removal Progress Display */}
-                  {loading && bgProgress !== null && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="mt-6 rounded-2xl border border-blue-100 dark:border-blue-900/30 bg-blue-50 dark:bg-blue-900/10 p-6"
-                    >
-                      <div className="flex items-center justify-between mb-3">
-                        <span className="text-xs font-black uppercase tracking-widest text-blue-500 dark:text-blue-400 animate-pulse">
-                          ⚡ Removing Background
-                        </span>
-                        <span className="text-sm font-bold text-blue-600 dark:text-blue-300">
-                          {bgProgress}%
-                        </span>
-                      </div>
-                      <div className="w-full bg-blue-100 dark:bg-blue-900/30 rounded-full h-3 overflow-hidden">
-                        <motion.div
-                          className="h-full bg-gradient-to-r from-blue-500 to-primary rounded-full"
-                          initial={{ width: 0 }}
-                          animate={{ width: `${bgProgress}%` }}
-                          transition={{ duration: 0.3, ease: 'easeOut' }}
-                        />
-                      </div>
-                    </motion.div>
-                  )}
-                </motion.div>
-
-                <AnimatePresence>
-                  {downloadUrl && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -20 }}
-                      className="flex flex-col gap-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/30 bg-emerald-50 dark:bg-emerald-900/10 p-6 text-emerald-900 dark:text-emerald-100 shadow-xl shadow-emerald-500/10 mt-6"
-                    >
-                      <div className="flex items-center gap-4">
-                        <div className="w-12 h-12 rounded-xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center shrink-0 text-emerald-600 dark:text-emerald-400">
-                          <CheckCircle size={24} />
-                        </div>
-                        <div>
-                          <h3 className="font-display text-lg font-extrabold tracking-tight">Ready to Download</h3>
-                          <p className="text-emerald-600 dark:text-emerald-400 text-sm font-medium mt-0.5">Processed successfully.</p>
-                        </div>
-                      </div>
-                      <a
-                        href={downloadUrl}
-                        download={`PDFQuill_${activeTool}${activeTool === 'split' && splitMode === 'all' ? '.zip' : (activeTool === 'pdf-to-image' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') ? `.${downloadExtension}` : '.pdf'}`}
-                        onClick={(e) => {
-                          if (isNative()) {
-                            e.preventDefault();
-                            const fileName = `PDFQuill_${activeTool}${activeTool === 'split' && splitMode === 'all' ? '.zip' : (activeTool === 'pdf-to-image' || activeTool === 'compress-image' || activeTool === 'remove-bg' || activeTool === 'svg-to-png' || activeTool === 'jpg-to-png' || activeTool === 'png-to-jpg' || activeTool === 'image-to-webp' || activeTool === 'webp-to-jpg') ? `.${downloadExtension}` : '.pdf'}`;
-                            handleNativeDownload(downloadUrl, fileName);
-                          }
-                        }}
-                        className="btn bg-emerald-600 text-white hover:bg-emerald-700 w-full py-3 text-base shadow-lg shadow-emerald-600/20 flex justify-center items-center mt-2"
-                      >
-                        <Download size={18} className="mr-2" />
-                        Download File
-                      </a>
-                    </motion.div>
-                  )}
-
-                  {downloadUrls.length > 0 && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -20 }}
-                      className="flex flex-col gap-3 rounded-2xl border border-emerald-100 dark:border-emerald-900/30 bg-emerald-50 dark:bg-emerald-900/10 p-6 shadow-xl shadow-emerald-500/10 mt-6"
-                    >
-                      <div className="flex items-center gap-3 mb-2">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center shrink-0 text-emerald-600 dark:text-emerald-400">
-                          <CheckCircle size={20} />
-                        </div>
-                        <h3 className="font-display text-lg font-extrabold tracking-tight text-emerald-900 dark:text-emerald-100">Downloads Ready</h3>
-                      </div>
-                      {downloadUrls.map((dl, idx) => (
-                        <a
-                          key={idx}
-                          href={dl.url}
-                          download={dl.name}
-                          onClick={(e) => {
-                            if (isNative()) {
-                              e.preventDefault();
-                              handleNativeDownload(dl.url, dl.name);
-                            }
-                          }}
-                          className="btn bg-emerald-600 text-white hover:bg-emerald-700 w-full py-3 text-sm shadow-sm shadow-emerald-600/20 flex justify-center items-center"
-                        >
-                          <Download size={16} className="mr-2" />
-                          Download {dl.name.replace('.pdf', '').replace('_', ' ')}
-                        </a>
-                      ))}
-                    </motion.div>
-                  )}
-
-                  {error && (
-                    <motion.div
-                      initial={{ opacity: 0, scale: 0.9 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0, scale: 0.9 }}
-                      className="flex items-center gap-4 rounded-2xl border border-red-100 dark:border-red-900/30 bg-red-50 dark:bg-red-900/10 px-6 py-4 text-red-600 dark:text-red-400 shadow-sm"
-                    >
-                      <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center shrink-0">
-                        <AlertCircle size={20} />
-                      </div>
-                      <p className="text-sm font-bold">{error}</p>
-                    </motion.div>
-   
-                  )}
-
-                  {/* OCR Extracted Text Results */}
-                  {ocrTextResult && activeTool === 'ocr-extract' && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -20 }}
-                      className="flex flex-col gap-4 rounded-2xl border border-violet-100 dark:border-violet-900/30 bg-violet-50 dark:bg-violet-900/10 p-6 shadow-xl shadow-violet-500/10"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center text-violet-600 dark:text-violet-400">
-                            <FileSearch size={20} />
-                          </div>
-                          <div>
-                            <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">Text Extracted</h3>
-                            <p className="text-xs font-medium text-violet-500">
-                              {ocrTextResult.pages.length} page{ocrTextResult.pages.length !== 1 ? 's' : ''} · Avg. confidence: {ocrTextResult.confidence}%
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => {
-                            navigator.clipboard.writeText(ocrTextResult.text);
-                          }}
-                          className="btn btn-secondary flex items-center gap-2 text-sm"
-                          title="Copy to clipboard"
-                        >
-                          <Copy size={16} /> Copy
-                        </button>
-                      </div>
-
-                      {/* Confidence badges per page */}
-                      <div className="flex flex-wrap gap-2">
-                        {ocrTextResult.pages.map((page) => (
-                          <span
-                            key={page.pageNumber}
-                            className={cn(
-                              'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-bold',
-                              page.confidence >= 90
-                                ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
-                                : page.confidence >= 70
-                                  ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
-                                  : 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400'
-                            )}
-                          >
-                            P{page.pageNumber}: {page.confidence}%
-                          </span>
-                        ))}
-                      </div>
-
-                      {/* Text preview */}
-                      <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4">
-                        <pre className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap font-mono leading-relaxed">
-                          {ocrTextResult.text}
-                        </pre>
-                      </div>
-
-                      {/* QR Codes */}
-                      {ocrTextResult.qrs && ocrTextResult.qrs.length > 0 && (
-                        <div className="mt-2 space-y-2">
-                          <h4 className="text-sm font-bold text-slate-700 dark:text-slate-300">Detected QR Codes:</h4>
-                          {ocrTextResult.qrs.map((qr, idx) => (
-                            <div key={idx} className="flex items-center justify-between bg-white dark:bg-slate-800 p-3 rounded-lg border border-slate-200 dark:border-slate-700">
-                              <span className="text-sm font-mono text-slate-600 dark:text-slate-400 break-all">{qr}</span>
-                              <button
-                                onClick={() => navigator.clipboard.writeText(qr)}
-                                className="btn btn-secondary text-xs px-3 py-1"
-                              >
-                                Copy
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Downloads */}
-                      <div className="flex flex-col gap-3 mt-2">
-                        <a
-                          href={URL.createObjectURL(new Blob([ocrTextResult.text], { type: 'text/plain' }))}
-                          download="PDFQuill_extracted_text.txt"
-                          className="w-full btn bg-violet-600 text-white hover:bg-violet-700 px-6 py-3 text-sm shadow-lg shadow-violet-600/20 flex items-center justify-center gap-2"
-                        >
-                          <Download size={18} /> Download as .txt
-                        </a>
-                        
-                        {ocrTextResult.csv && (
-                          <a
-                            href={URL.createObjectURL(new Blob([ocrTextResult.csv], { type: 'text/csv' }))}
-                            download="PDFQuill_extracted_tables.csv"
-                            className="w-full btn bg-emerald-600 text-white hover:bg-emerald-700 px-6 py-3 text-sm shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2"
-                          >
-                            <Download size={18} /> Download Tables as .csv
-                          </a>
-                        )}
-                      </div>
-                    </motion.div>
-                  )}
-
-                  {/* Markdown Conversion Result */}
-                  {markdownResult && activeTool === 'pdf-to-markdown' && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -20 }}
-                      className="flex flex-col gap-4 rounded-2xl border border-cyan-100 dark:border-cyan-900/30 bg-cyan-50 dark:bg-cyan-900/10 p-6 shadow-xl shadow-cyan-500/10"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-cyan-100 dark:bg-cyan-900/30 flex items-center justify-center text-cyan-600 dark:text-cyan-400">
-                            <FileCode2 size={20} />
-                          </div>
-                          <div>
-                            <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">Markdown Ready</h3>
-                            <p className="text-xs font-medium text-cyan-500">
-                              {markdownResult.text.length.toLocaleString()} characters
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => {
-                            navigator.clipboard.writeText(markdownResult.text);
-                          }}
-                          className="btn btn-secondary flex items-center gap-2 text-sm"
-                          title="Copy to clipboard"
-                        >
-                          <Copy size={16} /> Copy
-                        </button>
-                      </div>
-
-                      {/* Markdown preview */}
-                      <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4">
-                        <pre className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap font-mono leading-relaxed">
-                          {markdownResult.text}
-                        </pre>
-                      </div>
-
-                      {/* Download */}
-                      <div className="flex flex-col gap-3 mt-2">
-                        <a
-                          href={URL.createObjectURL(new Blob([markdownResult.text], { type: 'text/markdown' }))}
-                          download="PDFQuill_converted.md"
-                          className="w-full btn bg-cyan-600 text-white hover:bg-cyan-700 px-6 py-3 text-sm shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2"
-                        >
-                          <Download size={18} /> Download as .md
-                        </a>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-                </aside>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-
-      <PaperFooter onNavigate={navigate} />
-      <PaperToast toast={toast} onDismiss={() => setToast(null)} />
-    </div>
-    </MotionConfig>
-  );
-}
-
-type ToolOptionsProps = {
-  activeTool: Tool | null;
-  files: File[];
-  user: { email: string; token: string } | null;
-  setError: (msg: string) => void;
-  compressLevel: 'low' | 'medium' | 'high';
-  setCompressLevel: (value: 'low' | 'medium' | 'high') => void;
-  splitMode: 'all' | 'range' | 'color';
-  setSplitMode: (value: 'all' | 'range' | 'color') => void;
-  pageRange: string;
-  setPageRange: (value: string) => void;
-  rotation: number;
-  setRotation: (value: number) => void;
-  rotationMode: 'all' | 'specific';
-  setRotationMode: (value: 'all' | 'specific') => void;
-  rotationPages: string;
-  setRotationPages: (value: string) => void;
-  watermarkMode: 'text' | 'image';
-  setWatermarkMode: (value: 'text' | 'image') => void;
-  watermarkText: string;
-  setWatermarkText: (value: string) => void;
-  setWatermarkImage: (value: File | null) => void;
-  organizeAction: 'reorder' | 'delete';
-  setOrganizeAction: (value: 'reorder' | 'delete') => void;
-  imageQuality: number;
-  setImageQuality: (value: number) => void;
-  imageScale: number;
-  setImageScale: (value: number) => void;
-  ocrLanguage: string;
-  setOcrLanguage: (value: string) => void;
-  ocrAutoRotate: boolean;
-  setOcrAutoRotate: (value: boolean) => void;
-  ocrDetectQr: boolean;
-  setOcrDetectQr: (value: boolean) => void;
-  ocrExtractTables: boolean;
-  setOcrExtractTables: (value: boolean) => void;
-  htmlContent: string;
-  setHtmlContent: (value: string) => void;
-  pdfPassword: string;
-  setPdfPassword: (value: string) => void;
-};
-
-function ToolOptions({
-  activeTool,
-  files,
-  compressLevel,
-  setCompressLevel,
-  splitMode,
-  setSplitMode,
-  pageRange,
-  setPageRange,
-  rotation,
-  setRotation,
-  rotationMode,
-  setRotationMode,
-  rotationPages,
-  setRotationPages,
-  watermarkMode,
-  setWatermarkMode,
-  watermarkText,
-  setWatermarkText,
-  setWatermarkImage,
-  organizeAction,
-  setOrganizeAction,
-  imageQuality,
-  setImageQuality,
-  imageScale,
-  setImageScale,
-  ocrLanguage,
-  setOcrLanguage,
-  ocrAutoRotate,
-  setOcrAutoRotate,
-  ocrDetectQr,
-  setOcrDetectQr,
-  ocrExtractTables,
-  setOcrExtractTables,
-  htmlContent,
-  setHtmlContent,
-  pdfPassword,
-  setPdfPassword,
-  user,
-  setError,
-}: ToolOptionsProps) {
-  if (activeTool === 'compress') {
-    const totalSize = files.reduce((acc, file) => acc + file.size, 0);
-    const sizeInMB = (totalSize / 1024 / 1024).toFixed(2);
-
-    return (
-      <div className="grid gap-6">
-        <Field label="Compression Level">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
-              { id: 'low', label: 'Low', reduction: '~10-20% smaller' },
-              { id: 'medium', label: 'Medium', reduction: '~30-50% smaller' },
-              { id: 'high', label: 'High', reduction: '~60-80% smaller' },
-            ].map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => setCompressLevel(option.id as 'low' | 'medium' | 'high')}
-                className={cn(
-                  'rounded-xl border-2 py-4 px-2 flex flex-col items-center justify-center transition-all duration-200 text-center',
-                  compressLevel === option.id
-                    ? 'border-primary bg-primary/5 text-primary shadow-inner'
-                    : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
-                )}
-              >
-                <span className="text-sm font-bold">{option.label}</span>
-                <span className="text-xs font-medium opacity-70 mt-1">{option.reduction}</span>
-              </button>
-            ))}
-          </div>
-        </Field>
-        {files.length > 0 && (
-           <div className="text-sm text-center font-medium text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50 py-3 rounded-xl border border-slate-100 dark:border-slate-800">
-             Original PDF Size: <span className="font-bold text-slate-900 dark:text-white">{sizeInMB} MB</span>
-           </div>
-        )}
-      </div>
-    );
-  }
-
-  if (activeTool === 'split') {
-    return (
-      <div className="grid gap-6">
-        <Field label="Split mode">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {[
-              { id: 'all', label: 'Every page' },
-              { id: 'range', label: 'Specific range' },
-              { id: 'color', label: 'Color vs B&W', requiresUser: true },
-            ].map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => {
-                  if (option.requiresUser && !user) {
-                    setError('The Color/Grayscale split feature requires an account. Please sign in with Google.');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                    return;
-                  }
-                  setSplitMode(option.id as 'all' | 'range' | 'color');
-                }}
-                className={cn(
-                  'rounded-xl border-2 py-4 px-2 text-sm font-bold transition-all duration-200 text-center relative',
-                  splitMode === option.id
-                    ? 'border-primary bg-primary/5 text-primary shadow-inner'
-                    : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
-                )}
-              >
-                {option.label}
-                {option.requiresUser && !user && <Lock size={14} className="absolute top-2 right-2 text-slate-400" />}
-              </button>
-            ))}
-          </div>
-        </Field>
-        {splitMode === 'range' && (
-          <Field label="Pages to Extract">
-            <input
-              value={pageRange}
-              onChange={(event) => setPageRange(event.target.value)}
-              className="input-control"
-              placeholder="e.g. 1-3, 5, 8-10"
-            />
-          </Field>
-        )}
-      </div>
-    );
-  }
-
-  if (activeTool === 'rotate') {
-    return (
-      <div className="grid gap-6">
-        <Field label="Rotation Mode">
-          <select
-            value={rotationMode}
-            onChange={(event) => setRotationMode(event.target.value as 'all' | 'specific')}
-            className="input-control"
-          >
-            <option value="all">Every page</option>
-            <option value="specific">Specific pages</option>
-          </select>
-        </Field>
-        {rotationMode === 'specific' && (
-          <Field label="Pages to Rotate">
-            <input
-              value={rotationPages}
-              onChange={(event) => setRotationPages(event.target.value)}
-              className="input-control"
-              placeholder="e.g. 1-3, 5, 8-10"
-            />
-          </Field>
-        )}
-        <Field label="Rotation Angle">
-          <div className="grid grid-cols-3 gap-4">
-            {[90, 180, 270].map((angle) => (
-              <button
-                key={angle}
-                type="button"
-                onClick={() => setRotation(angle)}
-                className={cn(
-                  'rounded-xl border-2 py-4 text-sm font-bold transition-all duration-200',
-                  rotation === angle
-                    ? 'border-primary bg-primary/5 text-primary shadow-inner'
-                    : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
-                )}
-              >
-                {angle}°
-              </button>
-            ))}
-          </div>
-        </Field>
-      </div>
-    );
-  }
-
-  if (activeTool === 'watermark') {
-    return (
-      <div className="grid gap-8">
-        <Field label="Watermark type">
-          <div className="grid grid-cols-2 gap-4">
-            {(['text', 'image'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setWatermarkMode(mode)}
-                className={cn(
-                  'rounded-xl border-2 py-4 text-sm font-bold capitalize transition-all duration-200',
-                  watermarkMode === mode
-                    ? 'border-primary bg-primary/5 text-primary shadow-inner'
-                    : 'border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-primary/30'
-                )}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
-        </Field>
-        {watermarkMode === 'text' ? (
-          <Field label="Watermark text">
-            <input
-              value={watermarkText}
-              onChange={(event) => setWatermarkText(event.target.value)}
-              className="input-control"
-              placeholder="Enter watermark text..."
-            />
-          </Field>
-        ) : (
-          <Field label="Watermark image">
-            <input
-              type="file"
-              accept=".png,.jpg,.jpeg"
-              onChange={(event) => setWatermarkImage(event.target.files?.[0] ?? null)}
-              className="input-control file:mr-4 file:py-1 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold file:bg-primary/10 file:text-primary hover:file:bg-primary/20"
-            />
-          </Field>
-        )}
-      </div>
-    );
-  }
-
-  if (activeTool === 'organize') {
-    return (
-      <div className="grid gap-6 sm:grid-cols-2">
-        <Field label="Action">
-          <select
-            value={organizeAction}
-            onChange={(event) => setOrganizeAction(event.target.value as 'reorder' | 'delete')}
-            className="input-control"
-          >
-            <option value="reorder">Reorder pages</option>
-            <option value="delete">Delete pages</option>
-          </select>
-        </Field>
-        <Field label="Page Sequence">
-          <input
-            value={pageRange}
-            onChange={(event) => setPageRange(event.target.value)}
-            className="input-control"
-            placeholder={organizeAction === 'reorder' ? 'e.g. 3,1,2' : 'e.g. 2,4'}
-          />
-        </Field>
-      </div>
-    );
-  }
-
-  if (activeTool === 'convert') {
-    return <p className="text-sm font-medium text-slate-500 dark:text-slate-400">All selected images will be merged into a single professional PDF document in the specified order.</p>;
-  }
-
-
-
-  if (activeTool === 'pdf-to-image') {
-    return <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Each page will be rendered as a high-resolution PNG image. Multi-page PDFs are delivered as a ZIP archive.</p>;
-  }
-
-  if (activeTool === 'compress-image') {
-    return (
-      <div className="grid gap-6">
-        <Field label={`Image Quality (${Math.round(imageQuality * 100)}%)`}>
-          <input
-            type="range"
-            min="0.1"
-            max="1"
-            step="0.05"
-            value={imageQuality}
-            onChange={(e) => setImageQuality(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>Low</span>
-            <span>High</span>
-          </div>
-        </Field>
-        <Field label={`Resize Scale (${Math.round(imageScale * 100)}%)`}>
-          <input
-            type="range"
-            min="0.1"
-            max="1"
-            step="0.05"
-            value={imageScale}
-            onChange={(e) => setImageScale(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>Small</span>
-            <span>Original</span>
-          </div>
-        </Field>
-      </div>
-    );
-  }
-
-  if (activeTool === 'remove-bg') {
-    return (
-      <div className="grid gap-4">
-        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          AI-powered background removal runs entirely on your device. Your images are never uploaded to any server.
-        </p>
-        <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
-          <Lock size={14} className="text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">100% Private — Processed Locally</span>
-        </div>
-        <div className="text-xs text-slate-400 dark:text-slate-500">
-          <p className="mb-1">⚡ First run downloads a ~40 MB AI model (cached automatically).</p>
-          <p>🎯 Best results with clear subjects and distinct backgrounds.</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTool === 'ocr' || activeTool === 'ocr-extract') {
-    return (
-      <div className="grid gap-6">
-        <Field label="OCR Language">
-          <select
-            value={ocrLanguage}
-            onChange={(e) => setOcrLanguage(e.target.value)}
-            className="input-control"
-          >
-            {OCR_LANGUAGES.map((lang) => (
-              <option key={lang.code} value={lang.code}>
-                {lang.label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="flex items-start gap-3 cursor-pointer group">
-            <div className="relative flex items-start">
-              <input 
-                type="checkbox" 
-                checked={ocrAutoRotate}
-                onChange={(e) => setOcrAutoRotate(e.target.checked)}
-                className="peer sr-only"
-              />
-              <div className="w-5 h-5 border-2 border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-900 peer-checked:bg-primary peer-checked:border-primary transition-colors flex items-center justify-center">
-                <CheckCircle size={14} className="text-white opacity-0 peer-checked:opacity-100 transition-opacity" strokeWidth={3} />
-              </div>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-sm font-bold text-slate-700 dark:text-slate-300 group-hover:text-primary transition-colors">Auto-Rotate Pages</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">Fixes upside-down scans</span>
-            </div>
-          </label>
-
-          <label className="flex items-start gap-3 cursor-pointer group">
-            <div className="relative flex items-start">
-              <input 
-                type="checkbox" 
-                checked={ocrDetectQr}
-                onChange={(e) => setOcrDetectQr(e.target.checked)}
-                className="peer sr-only"
-              />
-              <div className="w-5 h-5 border-2 border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-900 peer-checked:bg-primary peer-checked:border-primary transition-colors flex items-center justify-center">
-                <CheckCircle size={14} className="text-white opacity-0 peer-checked:opacity-100 transition-opacity" strokeWidth={3} />
-              </div>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-sm font-bold text-slate-700 dark:text-slate-300 group-hover:text-primary transition-colors">Detect QR Codes</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">Extract links from documents</span>
-            </div>
-          </label>
-
-          {activeTool === 'ocr-extract' && (
-            <label className="flex items-start gap-3 cursor-pointer group col-span-full sm:col-span-1">
-              <div className="relative flex items-start">
-                <input 
-                  type="checkbox" 
-                  checked={ocrExtractTables}
-                  onChange={(e) => setOcrExtractTables(e.target.checked)}
-                  className="peer sr-only"
-                />
-                <div className="w-5 h-5 border-2 border-slate-300 dark:border-slate-600 rounded bg-white dark:bg-slate-900 peer-checked:bg-primary peer-checked:border-primary transition-colors flex items-center justify-center">
-                  <CheckCircle size={14} className="text-white opacity-0 peer-checked:opacity-100 transition-opacity" strokeWidth={3} />
+                  <button
+                    type="button"
+                    onClick={goHome}
+                    className="desk-btn desk-btn-secondary"
+                  >
+                    Back to all tools
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-col">
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-300 group-hover:text-primary transition-colors">Extract Tables (CSV)</span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">Groups data into rows/columns</span>
-              </div>
-            </label>
+            </section>
+          ) : activeTool === 'merge' ? (
+            <MergeWorkspace
+              key={`merge-${toolSessionKey}`}
+              initialFiles={workspaceFiles}
+              user={user}
+              dailyLimit={dailyLimit}
+              usedToday={usedToday}
+              onConsumeUsage={consumeUsage}
+              onBack={goHome}
+              onOpenTool={(toolId, passedFiles) => selectTool(toolId, passedFiles)}
+              onToast={setToast}
+              onDownload={handleDeskDownload}
+            />
+          ) : (
+            <ToolWorkspace
+              key={`${activeTool}-${toolSessionKey}`}
+              toolId={activeTool}
+              initialFiles={workspaceFiles}
+              user={user}
+              dailyLimit={dailyLimit}
+              usedToday={usedToday}
+              onConsumeUsage={consumeUsage}
+              onBack={goHome}
+              onNavigate={navigate}
+              onToast={setToast}
+              onDownload={handleDeskDownload}
+            />
           )}
-        </div>
+        </main>
 
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 p-4">
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
-            {activeTool === 'ocr'
-              ? '🔍 Scans each page for text and creates an invisible searchable layer. The visual appearance of your PDF remains unchanged.'
-              : '📝 Extracts all recognized text with per-page confidence scores. Great for copying text from scanned documents.'}
-          </p>
-          <p className="text-xs font-medium text-slate-400 dark:text-slate-500 mt-2">
-            🔒 100% private — all processing happens in your browser.
-          </p>
-        </div>
+        <PaperFooter onNavigate={navigate} />
+        <PaperToast toast={toast} onDismiss={() => setToast(null)} />
       </div>
-    );
-  }
-
-  if (activeTool === 'html-to-pdf') {
-    return (
-      <div className="grid gap-6">
-        <Field label="HTML Content">
-          <textarea
-            value={htmlContent}
-            onChange={(e) => setHtmlContent(e.target.value)}
-            placeholder="Type or paste your HTML here... OR upload an .html file above."
-            className="input-control font-mono text-sm min-h-[200px]"
-          />
-        </Field>
-      </div>
-    );
-  }
-
-  if (activeTool === 'protect-pdf' || activeTool === 'unlock-pdf') {
-    return (
-      <div className="grid gap-6">
-        <Field label="PDF Password">
-          <input
-            type="password"
-            value={pdfPassword}
-            onChange={(e) => setPdfPassword(e.target.value)}
-            placeholder={activeTool === 'protect-pdf' ? 'Enter a strong password to lock...' : 'Enter the password to unlock...'}
-            className="input-control"
-          />
-        </Field>
-      </div>
-    );
-  }
-
-  if (activeTool === 'svg-to-png') {
-    return (
-      <div className="grid gap-6">
-        <Field label={`Resolution Scale (${imageScale.toFixed(1)}x)`}>
-          <input
-            type="range"
-            min="0.5"
-            max="5"
-            step="0.5"
-            value={imageScale}
-            onChange={(e) => setImageScale(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>0.5x (Compact)</span>
-            <span>1.0x (Original)</span>
-            <span>5.0x (High-Res)</span>
-          </div>
-        </Field>
-        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          Render vector SVG drawings into high-resolution PNG images. SVGs are scaled losslessly before exporting.
-        </p>
-      </div>
-    );
-  }
-
-  if (activeTool === 'jpg-to-png') {
-    return (
-      <div className="grid gap-6">
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 p-4">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-            ✨ Converts JPG/JPEG images into uncompressed, lossless PNG graphics.
-          </p>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-2">
-            No quality loss. Single files download directly; multiple files are bundled in a ZIP.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTool === 'png-to-jpg') {
-    return (
-      <div className="grid gap-6">
-        <Field label={`JPEG Quality (${Math.round(imageQuality * 100)}%)`}>
-          <input
-            type="range"
-            min="0.5"
-            max="1"
-            step="0.05"
-            value={imageQuality}
-            onChange={(e) => setImageQuality(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>50% (Smaller size)</span>
-            <span>90% (Recommended)</span>
-            <span>100% (Best quality)</span>
-          </div>
-        </Field>
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 p-4">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-            🎨 Transparent areas in PNG images are automatically composited over a clean white background.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTool === 'image-to-webp') {
-    return (
-      <div className="grid gap-6">
-        <Field label={`WebP Quality (${Math.round(imageQuality * 100)}%)`}>
-          <input
-            type="range"
-            min="0.5"
-            max="1"
-            step="0.05"
-            value={imageQuality}
-            onChange={(e) => setImageQuality(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>50% (High compression)</span>
-            <span>85% (Balanced)</span>
-            <span>100% (Lossless)</span>
-          </div>
-        </Field>
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 p-4">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-            🚀 WebP provides up to 30% smaller file sizes than JPEG with identical visual quality.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTool === 'webp-to-jpg') {
-    return (
-      <div className="grid gap-6">
-        <Field label={`JPEG Quality (${Math.round(imageQuality * 100)}%)`}>
-          <input
-            type="range"
-            min="0.5"
-            max="1"
-            step="0.05"
-            value={imageQuality}
-            onChange={(e) => setImageQuality(Number(e.target.value))}
-            className="w-full accent-primary"
-          />
-          <div className="flex justify-between text-xs font-medium text-slate-400">
-            <span>50% (Smaller size)</span>
-            <span>90% (Recommended)</span>
-            <span>100% (Best quality)</span>
-          </div>
-        </Field>
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 p-4">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
-            🖼️ Converts modern WebP images to widely supported JPG format. Transparent pixels are rendered on a white background.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (activeTool === null) return null;
-
-  return <p className="text-sm font-medium text-slate-500 dark:text-slate-400">No additional configuration required for this operation.</p>;
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-3">
-      <span className="text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-function PricingView({ user }: { user: { email: string; token: string } | null }) {
-  const plans = [
-    { name: 'Basic', price: 'Free', features: ['All PDF tools', 'Unlimited files', '100% Secure', 'Ad-free'] },
-    { name: 'Pro', price: '$9/mo', features: ['Everything in Basic', 'API Access', 'Priority Support', 'Custom Branding'] },
-    { name: 'Enterprise', price: 'Custom', features: ['Everything in Pro', 'SSO & SAML', 'Dedicated Infrastructure', 'SLA Guarantees'] },
-  ];
-
-  return (
-    <div>
-      <div className="text-center mb-12">
-        <h2 className="text-4xl font-display font-extrabold text-slate-900 dark:text-white mb-4">Simple, transparent pricing.</h2>
-        <div className="inline-block bg-primary/10 text-primary px-4 py-2 rounded-full font-bold text-sm mb-8">
-          Note: The Beta version is completely free!
-        </div>
-        
-        <div className="flex flex-col items-center justify-center p-6 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm text-center max-w-2xl mx-auto">
-          <p className="text-slate-600 dark:text-slate-300 mb-4 text-sm font-medium">PDFQuill is developed and maintained entirely for free. If it helps you out, consider supporting!</p>
-          <a 
-            href="https://buymemomo.com/Himal_Joshi" 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 bg-white p-2 px-5 rounded-xl shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
-          >
-            <img src="https://buymemomo.com/logo.png" alt="" className="h-10 object-contain" />
-            <span className="flex items-baseline">
-              <span className="font-bold text-black text-2xl tracking-tighter leading-none">BuyMe</span>
-              <span className="font-bold text-[#f45d48] text-[28px] leading-none tracking-tight ml-[2px]" style={{ fontFamily: '"Brush Script MT", "Lucida Handwriting", cursive' }}>Momo</span>
-            </span>
-          </a>
-        </div>
-      </div>
-      
-      <div className="grid sm:grid-cols-3 gap-8">
-        {plans.map((plan) => (
-          <div key={plan.name} className="card p-8 flex flex-col">
-            <h3 className="text-xl font-bold mb-2 text-slate-900 dark:text-white">{plan.name}</h3>
-            <div className="text-3xl font-extrabold text-primary mb-6">{plan.price}</div>
-            <ul className="space-y-4 mb-8 flex-1">
-              {plan.features.map((f) => (
-                <li key={f} className="text-sm text-slate-600 dark:text-slate-400 flex items-center gap-2">
-                  <CheckCircle size={16} className="text-emerald-500" /> {f}
-                </li>
-              ))}
-            </ul>
-            <button
-              onClick={() => {
-                if (!user) {
-                  navigate('/login');
-                } else if (plan.price !== 'Free') {
-                  alert('Payments are disabled in the Beta version. Enjoy PDFQuill for free!');
-                }
-              }}
-              className={cn("btn w-full py-3", plan.name === 'Pro' ? "btn-primary" : "btn-secondary")}
-            >
-              {user ? `Purchase ${plan.name}` : 'Login to Purchase'}
-            </button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function SolutionsView() {
-  const solutions = [
-    { title: 'For Developers', desc: 'Integrate PDF processing into your apps with our robust and fast API.' },
-    { title: 'For Businesses', desc: 'Automate your document workflows and improve team productivity.' },
-    { title: 'For Education', desc: 'Secure and easy-to-use tools for students and faculty members.' },
-  ];
-
-  return (
-    <div>
-      <h2 className="text-4xl font-display font-extrabold mb-12 text-slate-900 dark:text-white">Solutions for every workflow.</h2>
-      <div className="grid gap-8">
-        {solutions.map((s) => (
-          <div key={s.title} className="card p-8">
-            <h3 className="text-2xl font-bold mb-4 text-slate-900 dark:text-white">{s.title}</h3>
-            <p className="text-lg text-slate-600 dark:text-slate-400">{s.desc}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PrivacyView() {
-  return (
-    <div className="prose dark:prose-invert max-w-none">
-      <h2 className="text-4xl font-display font-extrabold mb-8 text-slate-900 dark:text-white">Privacy Policy</h2>
-      <p className="text-slate-600 dark:text-slate-400">At PDFQuill, we take your privacy seriously. All file processing is done securely, and files are automatically deleted from our servers after processing.</p>
-      <h3 className="text-2xl font-bold mt-8 mb-4 text-slate-900 dark:text-white">1. Data Collection</h3>
-      <p className="text-slate-600 dark:text-slate-400">We do not store your PDF files or any data extracted from them. Files are processed in a temporary environment and purged immediately.</p>
-      <h3 className="text-2xl font-bold mt-8 mb-4 text-slate-900 dark:text-white">2. Cookies</h3>
-      <p className="text-slate-600 dark:text-slate-400">We use local storage to save your theme preference (light/dark mode). No tracking cookies are used.</p>
-    </div>
-  );
-}
-
-function TermsView() {
-  return (
-    <div className="prose dark:prose-invert max-w-none">
-      <h2 className="text-4xl font-display font-extrabold mb-8 text-slate-900 dark:text-white">Terms of Service</h2>
-      <p className="text-slate-600 dark:text-slate-400">By using PDFQuill, you agree to the following terms:</p>
-      <h3 className="text-2xl font-bold mt-8 mb-4 text-slate-900 dark:text-white">1. Use of Service</h3>
-      <p className="text-slate-600 dark:text-slate-400">PDFQuill is provided "as is" without warranty of any kind. We are not responsible for any data loss or issues arising from the use of our tools.</p>
-      <h3 className="text-2xl font-bold mt-8 mb-4 text-slate-900 dark:text-white">2. Prohibited Uses</h3>
-      <p className="text-slate-600 dark:text-slate-400">You may not use this service for any illegal activities or to process malicious content.</p>
-    </div>
-  );
-}
-
-function LoginView({ onLogin }: { onLogin: (user: { email: string; token: string }) => void }) {
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleGoogleLogin = async () => {
-    try {
-      setIsLoading(true);
-      setError('');
-      const userCredential = await signInWithPopup(auth, googleProvider);
-      onLogin({ email: userCredential.user.email!, token: await userCredential.user.getIdToken() });
-    } catch (err: unknown) {
-      if (err instanceof Error) {
-        setError(err.message || 'Failed to sign in with Google');
-      } else {
-        setError('Failed to sign in with Google');
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  return (
-    <div className="max-w-md mx-auto">
-      <div className="card p-10 backdrop-blur-xl bg-white/60 dark:bg-slate-900/60 border border-white/20 dark:border-slate-800/50 shadow-2xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-32 h-32 bg-primary/10 rounded-bl-[100px] -mr-16 -mt-16 blur-2xl"></div>
-        <div className="absolute bottom-0 left-0 w-24 h-24 bg-blue-500/10 rounded-tr-[100px] -ml-12 -mb-12 blur-xl"></div>
-        
-        <div className="relative z-10 text-center">
-          <div className="mb-8">
-            <h2 className="text-3xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Welcome Back
-            </h2>
-            <p className="text-slate-600 dark:text-slate-400 mt-2">
-              Sign in to sync your preferences and increase your daily limits
-            </p>
-          </div>
-
-          <AnimatePresence>
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="mb-6 p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-sm font-medium rounded-xl border border-red-100 dark:border-red-900/30 flex items-center justify-center gap-2"
-              >
-                <AlertCircle size={16} />
-                {error}
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            disabled={isLoading}
-            className="btn w-full py-4 text-base bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-900 dark:text-white shadow-sm flex items-center justify-center gap-3 transition-colors"
-          >
-            {isLoading ? (
-              <Loader2 className="animate-spin" size={20} />
-            ) : (
-              <>
-                <svg className="w-5 h-5" viewBox="0 0 24 24">
-                  <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                  <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                  <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                  <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                </svg>
-                Sign in with Google
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function DocsView() {
-  const [selectedTopic, setSelectedTopic] = useState('Quick Start Guide');
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const sections = [
-    {
-      title: 'Getting Started',
-      topics: [
-        { name: 'Quick Start Guide', icon: FileText, desc: 'Learn the basic workflow of PDFQuill.' },
-        { name: 'System Requirements', icon: Globe, desc: 'Technical specifications and browser compatibility.' },
-      ]
-    },
-    {
-      title: 'PDF Layout & Assembly',
-      topics: [
-        { name: 'Merging Documents', icon: Merge, desc: 'Combine multiple PDF files in any order.' },
-        { name: 'Splitting & Extracting', icon: Scissors, desc: 'Separate pages, color split, or extract ranges.' },
-        { name: 'Organizing & Page Numbers', icon: Layers, desc: 'Reorder pages, delete pages, and add page numbers.' },
-        { name: 'Rotating Pages', icon: RotateCw, desc: 'Rotate PDF pages clockwise by a fixed angle.' },
-      ]
-    },
-    {
-      title: 'Optimization & Security',
-      topics: [
-        { name: 'Compression Techniques', icon: Minimize2, desc: 'Optimise file size without losing quality.' },
-        { name: 'Encryption & Flattening', icon: Lock, desc: 'Encrypt, decrypt, and flatten PDF files.' },
-        { name: 'Watermarking Documents', icon: Type, desc: 'Overlay text or image watermarks on your pages.' },
-      ]
-    },
-    {
-      title: 'AI & File Conversion',
-      topics: [
-        { name: 'AI OCR Text Processing', icon: ScanText, desc: 'Recognise and extract text from scanned documents.' },
-        { name: 'AI Background Remover', icon: Image, desc: 'Remove image backgrounds instantly in the browser.' },
-        { name: 'Format & Converters', icon: FileImage, desc: 'HTML to PDF, SVG to PNG, Images to PDF, and PDF to Markdown.' },
-      ]
-    }
-  ];
-
-  const allTopics = sections.flatMap(s => s.topics);
-
-  const filteredSections = sections.map(s => ({
-    ...s,
-    topics: s.topics.filter(t => 
-      t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.desc.toLowerCase().includes(searchQuery.toLowerCase())
-    )
-  })).filter(s => s.topics.length > 0);
-
-  const activeTopic = allTopics.find(t => t.name === selectedTopic) || allTopics[0];
-
-  const renderTopicContent = (topicName: string) => {
-    switch (topicName) {
-      case 'Quick Start Guide':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Welcome to PDFQuill, the web's most elegant, private, and powerful client-side PDF toolkit. Follow these simple steps to start processing your documents.
-            </p>
-            
-            <div className="grid gap-6 mt-8">
-              {[
-                { step: '1', title: 'Select a Tool', text: 'Browse the dashboard and select the tool you need (e.g., Merge PDF, Compress PDF, AI OCR, etc.).' },
-                { step: '2', title: 'Upload Your Files', text: 'Drag and drop your PDF or image files directly into the upload zone, or click to browse files from your local device.' },
-                { step: '3', title: 'Adjust Parameters', text: 'Configure custom options for your files, such as split ranges, passwords, quality scales, or page numbers.' },
-                { step: '4', title: 'Process & Download', text: 'Click the primary action button to run the tool. Once processing is complete, download your new files instantly.' },
-              ].map((s) => (
-                <div key={s.step} className="flex gap-4 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/60 shadow-sm hover:shadow-md transition-shadow">
-                  <div className="flex-shrink-0 w-10 h-10 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-lg">
-                    {s.step}
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-slate-900 dark:text-white mb-1">{s.title}</h4>
-                    <p className="text-sm text-slate-600 dark:text-slate-400">{s.text}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="my-8 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-900 shadow-xl">
-              <div className="p-2 border-b border-slate-800 flex items-center gap-2 bg-slate-950">
-                <span className="w-3.5 h-3.5 rounded-full bg-red-500/80 inline-block"></span>
-                <span className="w-3.5 h-3.5 rounded-full bg-yellow-500/80 inline-block"></span>
-                <span className="w-3.5 h-3.5 rounded-full bg-green-500/80 inline-block"></span>
-                <span className="text-xs text-slate-500 ml-2 font-mono">PDFQuill Client Console</span>
-              </div>
-              <div className="p-4 flex flex-col md:flex-row items-center gap-6">
-                <div className="flex-1 space-y-4">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-primary px-2.5 py-0.5 rounded-full bg-primary/15 border border-primary/20">
-                    <CheckCircle size={12} />
-                    100% Client-Side
-                  </div>
-                  <h4 className="text-xl font-bold text-white tracking-tight">Your Privacy is Guaranteed</h4>
-                  <p className="text-sm text-slate-400">
-                    PDFQuill processes everything on your device. We use cutting-edge client technologies (like WebAssembly and Canvas APIs) so your sensitive documents never traverse the internet.
-                  </p>
-                </div>
-                <div className="w-full md:w-48 h-36 bg-slate-950/50 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
-                  <img src={`${import.meta.env.BASE_URL}docs/privacy_shield.png`} alt="Privacy Shield" className="h-full w-full object-cover" />
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-8 space-y-4">
-              <h4 className="font-bold text-slate-900 dark:text-white">Main Application Dashboard</h4>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                All 19 tools are arranged in an elegant, responsive grid. Simply click a tool to launch its interactive workspace.
-              </p>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 shadow-lg">
-                <img src={`${import.meta.env.BASE_URL}docs/dashboard_screenshot.png`} alt="PDFQuill Dashboard Screenshot" className="w-full h-auto object-cover" />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/20 text-blue-800 dark:text-blue-300 text-sm flex gap-3 border border-blue-100 dark:border-blue-900/30">
-              <AlertCircle className="flex-shrink-0 mt-0.5" size={18} />
-              <div>
-                <span className="font-bold">Pro Tip:</span> Guest users get 2 operations per day. Sign in with Google to raise your limit to 10 operations per day and preserve your app preferences!
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'System Requirements':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Because PDFQuill executes complex processing directly inside your browser instead of a backend server, certain modern web APIs are required.
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Supported Platforms</h3>
-            <div className="grid sm:grid-cols-2 gap-4">
-              {[
-                { name: 'Google Chrome', status: 'Fully Supported', version: 'v92+' },
-                { name: 'Mozilla Firefox', status: 'Fully Supported', version: 'v90+' },
-                { name: 'Apple Safari', status: 'Fully Supported', version: 'v15+' },
-                { name: 'Microsoft Edge', status: 'Fully Supported', version: 'v92+' },
-              ].map((b) => (
-                <div key={b.name} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 flex items-center justify-between shadow-sm">
-                  <div>
-                    <h5 className="font-bold text-slate-900 dark:text-white">{b.name}</h5>
-                    <span className="text-xs text-slate-500">{b.version}</span>
-                  </div>
-                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-900/30">
-                    {b.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Under-the-Hood Technologies</h3>
-            <div className="space-y-4">
-              {[
-                { tech: 'WebAssembly (Wasm)', detail: 'Compiles low-level image and PDF processing code to run inside the browser at near-native speeds.' },
-                { tech: 'Canvas & WebGL', detail: 'Accelerates PDF page layout extraction, thumbnail generation, and rendering processes.' },
-                { tech: 'Tesseract.js OCR engine', detail: 'Runs text recognition models on your graphics hardware using Web Workers to prevent blocking UI interactivity.' },
-              ].map((t) => (
-                <div key={t.tech} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800/40">
-                  <h5 className="font-bold text-slate-900 dark:text-white mb-1">{t.tech}</h5>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">{t.detail}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300 text-sm flex gap-3 border border-amber-100 dark:border-amber-900/30">
-              <AlertCircle className="flex-shrink-0 mt-0.5" size={18} />
-              <div>
-                <span className="font-bold">Offline Working:</span> Once you load PDFQuill, the core features work entirely offline. Internet connection is only required initially to load the app and download language packs for OCR features.
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Merging Documents':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Combine two or more PDF documents in any order you choose with our premium, high-performance Merger.
-            </p>
-
-            <div className="my-8 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-900 shadow-xl flex flex-col md:flex-row items-center gap-6 p-6">
-              <div className="flex-1 space-y-4">
-                <h4 className="text-xl font-bold text-white tracking-tight">Visual Assembly Pipeline</h4>
-                <p className="text-sm text-slate-400">
-                  When you upload multiple files into the Merge PDF tool, PDFQuill shows a grid of cards representing each document. You can drag and drop these blocks or use the navigation buttons to change their relative position before compiling.
-                </p>
-              </div>
-              <div className="w-full md:w-56 h-36 bg-slate-950/50 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
-                <img src={`${import.meta.env.BASE_URL}docs/pdf_merge.png`} alt="PDF Merge Illustration" className="h-full w-full object-cover" />
-              </div>
-            </div>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Step-by-Step Guide</h3>
-            <ol className="space-y-3 pl-5 list-decimal text-slate-600 dark:text-slate-400">
-              <li>Navigate to the homepage and select <strong className="text-slate-900 dark:text-white">Merge PDF</strong>.</li>
-              <li>Upload two or more PDF files using the drag-and-drop zone.</li>
-              <li>Use the visual cards to verify document order. Click <strong className="text-slate-900 dark:text-white">Move Up</strong> or <strong className="text-slate-900 dark:text-white">Move Down</strong> to adjust alignment.</li>
-              <li>Click the primary <strong className="text-slate-900 dark:text-white">Merge PDF</strong> button. PDFQuill will merge the files locally inside your browser cache.</li>
-              <li>Click <strong className="text-slate-900 dark:text-white">Download PDF</strong> to save the merged document to your computer.</li>
-            </ol>
-
-            <div className="mt-8 space-y-4">
-              <h4 className="font-bold text-slate-900 dark:text-white">Workspace Interface</h4>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                The workspace features a drag-and-drop file upload zone, page list validation, and simple controls.
-              </p>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 shadow-lg">
-                <img src={`${import.meta.env.BASE_URL}docs/tool_page_screenshot.png`} alt="PDFQuill Merge Workspace" className="w-full h-auto object-cover" />
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Splitting & Extracting':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Extract pages or separate entire documents using our high-speed splitting tool. PDFQuill offers three custom split modes:
-            </p>
-
-            <div className="grid gap-6 mt-6">
-              {[
-                { name: 'Split All Pages', desc: 'Converts a single PDF document of length N into N individual, separate PDF files. Ideal for separating draft chapters or slide sets.' },
-                { name: 'Custom Page Range', desc: 'Allows you to input specific pages and ranges (e.g., 1-3, 5, 8) to extract. Only those pages are compiled into a brand new output PDF.' },
-                { name: 'Color & B/W Split', desc: 'Automatically analyses each page inside the browser. It splits pages containing color artwork, colored text, or highlights from grayscale pages, and packs them into two separate PDF outputs.' },
-              ].map((m) => (
-                <div key={m.name} className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/60 shadow-sm">
-                  <h4 className="font-bold text-slate-900 dark:text-white mb-2">{m.name}</h4>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">{m.desc}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-8 space-y-4">
-              <h4 className="font-bold text-slate-900 dark:text-white">Color vs Black & White Separation</h4>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                After the Color/BW split operation processes, you will be presented with separate download links for each compiled document, allowing you to download them individually.
-              </p>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 shadow-lg">
-                <img src={`${import.meta.env.BASE_URL}docs/split_color_bw_result.png`} alt="Color vs BW Split results page" className="w-full h-auto object-cover" />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/20 text-blue-800 dark:text-blue-300 text-sm flex gap-3 border border-blue-100 dark:border-blue-900/30">
-              <AlertCircle className="flex-shrink-0 mt-0.5" size={18} />
-              <div>
-                <span className="font-bold">Tip on Page Range Syntax:</span> Use commas to separate individual pages and dashes for ranges. For example: <code className="bg-white dark:bg-slate-900 px-1 py-0.5 rounded font-mono border border-slate-200 dark:border-slate-800">1-4, 7, 10-12</code> gets pages 1, 2, 3, 4, 7, 10, 11, and 12.
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Organizing & Page Numbers':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Rearrange the structure of your documents or number them dynamically.
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">1. Organize Pages</h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Reorder pages by dragging thumbnails into place, or select individual pages to delete them. This enables you to compile final drafts or edit out blank pages locally.
-            </p>
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800/40">
-              <span className="font-bold text-slate-900 dark:text-white">Action Steps:</span>
-              <ul className="list-disc pl-5 mt-2 space-y-1.5 text-sm text-slate-600 dark:text-slate-400">
-                <li>Upload your PDF file.</li>
-                <li>Hold and drag page thumbnails to reorder pages in the workspace grid.</li>
-                <li>Hover over a page and click the trash icon to delete a page.</li>
-                <li>Click <strong className="text-slate-900 dark:text-white">Start Organize Pages</strong> to finalize.</li>
-              </ul>
-            </div>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">2. Page Numbers</h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Inject page numbers to the bottom center of each sheet. PDFQuill automatically reads page sizes (such as Letter, A4, or Legal) and calculates coordinate overlays dynamically.
-            </p>
-          </div>
-        );
-
-      case 'Rotating Pages':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Rotate PDF pages by custom orientation offsets. This is ideal for correcting scanned documents or landscape sheets.
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Rotation Angles</h3>
-            <ul className="space-y-2 text-slate-600 dark:text-slate-400 list-disc pl-5">
-              <li><strong className="text-slate-900 dark:text-white">90 Degrees Clockwise</strong>: Rotates page clockwise into landscape.</li>
-              <li><strong className="text-slate-900 dark:text-white">180 Degrees</strong>: Flips the page upside down.</li>
-              <li><strong className="text-slate-900 dark:text-white">270 Degrees</strong>: Rotates page counter-clockwise.</li>
-            </ul>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Rotation Modes</h3>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 shadow-sm">
-                <h5 className="font-bold text-slate-900 dark:text-white mb-1">Rotate All Pages</h5>
-                <p className="text-xs text-slate-500">Applies the selected rotation offset to every single page in the uploaded PDF document.</p>
-              </div>
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 shadow-sm">
-                <h5 className="font-bold text-slate-900 dark:text-white mb-1">Specific Pages Only</h5>
-                <p className="text-xs text-slate-500">Input specific page indexes (e.g., 1, 3, 5) to rotate target sheets while leaving other pages untouched.</p>
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Compression Techniques':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Reduce large PDF sizes to make them email-friendly and optimized for web uploads. PDFQuill balances size savings with image clarity.
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Compression Profiles</h3>
-            <div className="space-y-4">
-              {[
-                { name: 'Low Compression (High Quality)', desc: 'Saves around 10-20% space. It strips redundant page layouts and metadata, but preserves original high-resolution photo dimensions.' },
-                { name: 'Medium Compression (Recommended)', desc: 'Saves around 40-60% space. It rescales larger photos to 150 DPI and applies intelligent JPEG compression. Best for general documents and slide shares.' },
-                { name: 'High Compression (Low Quality)', desc: 'Saves up to 80% space. It aggressively compresses photos to 72 DPI and downsamples all embedded visual assets. Best for plain text drafts and invoices.' },
-              ].map((p) => (
-                <div key={p.name} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800/40">
-                  <h5 className="font-bold text-slate-900 dark:text-white mb-1">{p.name}</h5>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">{p.desc}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-8 space-y-4">
-              <h4 className="font-bold text-slate-900 dark:text-white">Compression Statistics</h4>
-              <p className="text-sm text-slate-600 dark:text-slate-400">
-                PDFQuill shows your compressed file size stats and renders interactive page thumbnail previews, keeping the entire process fast and visual.
-              </p>
-              <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 shadow-lg">
-                <img src={`${import.meta.env.BASE_URL}docs/compress_result.png`} alt="Compression results stats page" className="w-full h-auto object-cover" />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300 text-sm flex gap-3 border border-emerald-100 dark:border-emerald-900/30">
-              <CheckCircle className="flex-shrink-0 mt-0.5" size={18} />
-              <div>
-                <span className="font-bold">No Server Compression Loss:</span> Unlike online upload portals, the compression is executed by compiling images and assets locally. This ensures your compressed document stays sharp and doesn't suffer artifacts from external server scaling.
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Encryption & Flattening':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              PDFQuill provides high-grade browser-side cryptographic tools to secure, unlock, or flatten your PDF files.
-            </p>
-
-            <div className="my-8 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-900 shadow-xl flex flex-col md:flex-row items-center gap-6 p-6">
-              <div className="flex-1 space-y-4">
-                <h4 className="text-xl font-bold text-white tracking-tight">Standard Security Features</h4>
-                <p className="text-sm text-slate-400">
-                  Locking documents creates standard RC4/AES encrypted containers that prompt other viewers for credentials. Unlock mode removes these protections instantly using key vectors.
-                </p>
-              </div>
-              <div className="w-full md:w-56 h-36 bg-slate-950/50 rounded-xl overflow-hidden flex items-center justify-center border border-slate-800">
-                <img src={`${import.meta.env.BASE_URL}docs/ocr_extract.png`} alt="Security & Protection" className="h-full w-full object-cover" />
-              </div>
-            </div>
-
-            <div className="grid gap-6 mt-6">
-              {[
-                { name: 'Encrypting a PDF (Lock PDF)', detail: 'Protects the document structure with an owner password. This creates a secure layer requiring authentication from readers.' },
-                { name: 'Decrypting a PDF (Unlock PDF)', detail: 'Prompts for the active password and removes all security checks, printing limitations, and edit blocks.' },
-                { name: 'Flattening a PDF', detail: 'Converts all dynamic form fields, vectors, and typography fonts into a single flat image array per page. This removes all interactive elements and makes it impossible to copy-paste text.' },
-              ].map((s) => (
-                <div key={s.name} className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/30 border border-slate-100 dark:border-slate-800/40">
-                  <h5 className="font-bold text-slate-900 dark:text-white mb-1">{s.name}</h5>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">{s.detail}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/20 text-red-800 dark:text-red-300 text-sm flex gap-3 border border-red-100 dark:border-red-900/30">
-              <AlertCircle className="flex-shrink-0 mt-0.5" size={18} />
-              <div>
-                <span className="font-bold">Important Security Notice:</span> Since PDFQuill has no server storage database, we cannot recover password keys. If you encrypt a PDF and lose your password, there is no way for us to retrieve it. Always keep copies of passwords in a safe password manager!
-              </div>
-            </div>
-          </div>
-        );
-
-      case 'Watermarking Documents':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Protect your intellectual property or label your files using PDFQuill's Watermark Tool.
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Watermark Configurations</h3>
-            <ul className="space-y-2.5 text-slate-600 dark:text-slate-400 list-disc pl-5 text-sm">
-              <li><strong className="text-slate-900 dark:text-white">Text Watermarks</strong>: Add plain custom labels like "DRAFT", "CONFIDENTIAL", or your company name. Customize font size, rotation angle (degrees), opacity transparency, and placement position.</li>
-              <li><strong className="text-slate-900 dark:text-white">Image Watermarks</strong>: Upload custom PNG/JPG stamps or logos and superimpose them directly onto the PDF canvas layers.</li>
-            </ul>
-          </div>
-        );
-
-      case 'AI OCR Text Processing':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              PDFQuill packages state-of-the-art client-side Optical Character Recognition (OCR) engines using WebAssembly.
-            </p>
-
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 shadow-sm">
-                <h5 className="font-bold text-slate-900 dark:text-white mb-1">OCR — Make Searchable</h5>
-                <p className="text-xs text-slate-500">Injects an invisible, selectable text layer directly beneath your scanned images or document graphics. Allows you to search, highlight, and copy text from raw scans.</p>
-              </div>
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 shadow-sm">
-                <h5 className="font-bold text-slate-900 dark:text-white mb-1">OCR — Extract Text</h5>
-                <p className="text-xs text-slate-500">Parses the text out of the document completely and lists the contents in an inline text area container with confidence scores.</p>
-              </div>
-            </div>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">Advanced Model Features</h3>
-            <ul className="list-disc pl-5 space-y-2 text-sm text-slate-600 dark:text-slate-400">
-              <li><strong className="text-slate-900 dark:text-white">Multi-language support</strong>: Includes packages for English (default), Spanish, French, German, Chinese, and Hindi.</li>
-              <li><strong className="text-slate-900 dark:text-white">Auto-rotation correction</strong>: Automatically rotates skewed document sheets before applying text extraction.</li>
-              <li><strong className="text-slate-900 dark:text-white">QR Code & Table Detection</strong>: Identifies QR payloads and extracts table bounds.</li>
-            </ul>
-          </div>
-        );
-
-      case 'AI Background Remover':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Remove image backgrounds instantly in your browser using local machine learning models (ONNX runtime via WebGL).
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-8 mb-4">How it Works</h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Upon choosing a JPEG/PNG, the background removal engine loads a highly optimized image matting model. It separates foreground subjects from their backdrops in real-time, outputting transparent PNG images without sending any details to a server.
-            </p>
-          </div>
-        );
-
-      case 'Format & Converters':
-        return (
-          <div className="space-y-6 text-slate-700 dark:text-slate-300 leading-relaxed">
-            <p className="text-lg text-slate-900 dark:text-slate-100 font-medium">
-              Easily convert between documents, images, web files, and markup files.
-            </p>
-
-            <div className="grid gap-4 mt-6">
-              {[
-                { name: 'Images to PDF', desc: 'Turn multiple PNG, JPG, or WebP images into a single compiled PDF file. Drag and drop thumbnails to sort the page order before saving.' },
-                { name: 'PDF to Image', desc: 'Rasterizes each page of a PDF file into high-resolution PNG images. Download as a zip file containing the image series.' },
-                { name: 'SVG to PNG', desc: 'Converts vector SVG graphics into editable rasterized PNG coordinates, with custom scale adjustments.' },
-                { name: 'HTML to PDF', desc: 'Convert web code, HTML files, or rich texts directly into formatted PDF structures using standard rendering dimensions.' },
-                { name: 'PDF to Markdown (AI Ready)', desc: 'Converts standard PDFs to clean, structured markdown strings. It preserves headings, bullet lists, bold text, and layout blocks — optimized for copying directly into LLM prompts.' },
-              ].map((c) => (
-                <div key={c.name} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 shadow-sm">
-                  <h5 className="font-bold text-slate-900 dark:text-white mb-1">{c.name}</h5>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">{c.desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        );
-
-      default:
-        return null;
-    }
-  };
-
-  return (
-    <div className="relative">
-      <div className="absolute top-0 right-0 w-80 h-80 bg-primary/5 rounded-full blur-3xl -z-10"></div>
-      <div className="flex flex-col lg:flex-row gap-10">
-        <div className="w-full lg:w-80 flex-shrink-0">
-          <div className="card p-6 sticky top-24 bg-white/60 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/50 shadow-xl">
-            <div className="relative mb-6">
-              <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400 dark:text-slate-500">
-                <FileSearch size={18} />
-              </span>
-              <input
-                type="text"
-                placeholder="Search documentation..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all"
-              />
-            </div>
-            <div className="space-y-6">
-              {filteredSections.map((s) => (
-                <div key={s.title}>
-                  <h4 className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-3 px-2">{s.title}</h4>
-                  <div className="space-y-1">
-                    {s.topics.map((t) => {
-                      const TopicIcon = t.icon;
-                      const isActive = selectedTopic === t.name;
-                      return (
-                        <button
-                          key={t.name}
-                          onClick={() => setSelectedTopic(t.name)}
-                          className={cn(
-                            "w-full text-left flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold transition-all duration-200",
-                            isActive 
-                              ? "bg-primary text-white shadow-md shadow-primary/20" 
-                              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100"
-                          )}
-                        >
-                          <TopicIcon size={16} className={isActive ? "text-white" : "text-slate-400 group-hover:text-slate-600"} />
-                          <span className="truncate">{t.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-              {filteredSections.length === 0 && (
-                <div className="text-center py-6 text-slate-400 dark:text-slate-500 text-sm">
-                  No matching documentation topics found.
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="card p-8 md:p-10 bg-white/40 dark:bg-slate-900/40 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/50 shadow-xl min-h-[500px]">
-            <div className="flex items-center gap-3 text-primary font-bold text-xs uppercase tracking-wider mb-4 bg-primary/10 px-3 py-1 rounded-full w-fit">
-              {sections.find(s => s.topics.some(t => t.name === activeTopic.name))?.title}
-            </div>
-            <h2 className="text-3xl font-display font-extrabold text-slate-900 dark:text-white mb-3 tracking-tight">
-              {activeTopic.name}
-            </h2>
-            <p className="text-slate-500 dark:text-slate-400 text-base mb-8 pb-6 border-b border-slate-200/50 dark:border-slate-800/50">
-              {activeTopic.desc}
-            </p>
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeTopic.name}
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -15 }}
-                transition={{ duration: 0.25 }}
-              >
-                {renderTopicContent(activeTopic.name)}
-              </motion.div>
-            </AnimatePresence>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function GetStartedView() {
-  const [activeTutorial, setActiveTutorial] = useState<{title: string, desc: string, videoUrl: string} | null>(null);
-
-  return (
-    <div className="text-center">
-      <h2 className="text-4xl md:text-5xl font-display font-extrabold mb-8 text-slate-900 dark:text-white">Start Building with PDFQuill</h2>
-      <p className="text-xl text-slate-600 dark:text-slate-400 max-w-2xl mx-auto mb-12">Join thousands of users and developers using the world's most modern and private PDF toolkit.</p>
-      <div className="grid sm:grid-cols-2 gap-8 max-w-3xl mx-auto">
-        <div className="card p-10 bg-primary/5 border-primary/20">
-          <h3 className="text-2xl font-bold mb-4 text-slate-900 dark:text-white">For Individuals</h3>
-          <p className="text-slate-600 dark:text-slate-400 mb-8">Access all premium tools for free. No credit card required.</p>
-          <button onClick={() => navigate('/login')} className="btn btn-primary w-full py-4">Create Free Account</button>
-        </div>
-        <div className="card p-10 bg-slate-50 dark:bg-slate-900">
-          <h3 className="text-2xl font-bold mb-4 text-slate-900 dark:text-white">For Teams</h3>
-          <p className="text-slate-600 dark:text-slate-400 mb-8">Collaborative tools, shared assets, and team management.</p>
-          <a href="https://github.com/Himal-Joshi/PDFQuill" target="_blank" rel="noopener noreferrer" className="btn btn-secondary w-full py-4 inline-block text-center">Contact Sales</a>
-        </div>
-      </div>
-
-      <div className="mt-20 max-w-5xl mx-auto">
-        <h3 className="text-3xl font-display font-bold mb-10 text-slate-900 dark:text-white text-center">Master the Basics</h3>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {[
-            { title: 'Compress PDF', desc: 'Reduce file size quickly', color: 'from-blue-500 to-cyan-400', videoUrl: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4' },
-            { title: 'Organize Pages', desc: 'Reorder and delete pages', color: 'from-purple-500 to-pink-500', videoUrl: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4' },
-            { title: 'Merge Documents', desc: 'Combine multiple PDFs', color: 'from-emerald-400 to-teal-500', videoUrl: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4' },
-            { title: 'Color & B/W Split', desc: 'Separate color pages', color: 'from-orange-400 to-amber-500', videoUrl: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4' }
-          ].map((tutorial, idx) => (
-            <div key={idx} onClick={() => setActiveTutorial(tutorial)} className="card overflow-hidden group cursor-pointer hover:-translate-y-1 transition-transform duration-300">
-              <div className={`h-32 bg-gradient-to-br ${tutorial.color} relative flex items-center justify-center`}>
-                <div className="absolute inset-0 bg-black/10 group-hover:bg-black/0 transition-colors" />
-                <PlayCircle className="w-12 h-12 text-white opacity-80 group-hover:opacity-100 group-hover:scale-110 transition-all drop-shadow-md" />
-              </div>
-              <div className="p-5 bg-white dark:bg-slate-800">
-                <h4 className="font-bold text-slate-900 dark:text-white mb-1">{tutorial.title}</h4>
-                <p className="text-sm text-slate-500 dark:text-slate-400">{tutorial.desc}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <AnimatePresence>
-        {activeTutorial && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-sm"
-            onClick={() => setActiveTutorial(null)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl overflow-hidden max-w-4xl w-full"
-            >
-              <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-800">
-                <h3 className="text-xl font-bold text-slate-900 dark:text-white">{activeTutorial.title}</h3>
-                <button onClick={() => setActiveTutorial(null)} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors">
-                  <X className="w-5 h-5 text-slate-500" />
-                </button>
-              </div>
-              <div className="aspect-video bg-black relative flex items-center justify-center overflow-hidden">
-                <video 
-                  src={activeTutorial.videoUrl} 
-                  autoPlay 
-                  loop 
-                  muted 
-                  controls 
-                  className="w-full h-full object-cover"
-                >
-                  Your browser does not support the video tag.
-                </video>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    </MotionConfig>
   );
 }
 
